@@ -29,7 +29,7 @@
     el.replaceChildren(...kids.flat(Infinity).filter((kid) => kid != null && kid !== false));
   }
 
-  const state = { options: {}, saved: "", sel: { kind: "global" }, errors: [], jsonText: "" };
+  const state = { options: {}, saved: "", sel: { kind: "global" }, errors: [], jsonText: "", open: new Map() };
   const stash = new WeakMap();
   let errorSlots = new Map();
   let renderVersion = 0;
@@ -248,6 +248,7 @@
         return h("select", { "aria-label": def.label, onchange: (e) => {
           if (e.target.value === "__invalid_balance__") return;
           commit(e.target.value === "" ? undefined : e.target.value);
+          renderMain(); touch();
         } },
           h("option", { value: "", selected: current === "" }, balanceLabel),
           h("option", { value: "openai", selected: current === "openai" }, "OpenAI style"),
@@ -321,45 +322,124 @@
     return wrap;
   }
 
-  function secretInput(label, value, write) {
-    const input = h("input", { type: "password", value: value ?? "", autocomplete: "off", spellcheck: "false", "aria-label": label,
+  function secretInput(label, value, write, { caption = label, placeholder } = {}) {
+    const input = h("input", { type: "password", value: value ?? "", placeholder, autocomplete: "off", spellcheck: "false", "aria-label": label,
       oninput: (e) => { write(e.target.value); touch(); } });
-    return h("label", { class: "inline grow" }, label, h("div", { class: "row" }, input,
+    return h("label", { class: "inline grow" }, caption, h("div", { class: "row" }, input,
       h("button", { type: "button", class: "icon", title: `显示/隐藏${label}`, "aria-label": `显示/隐藏${label}`, onclick() { input.type = input.type === "text" ? "password" : "text"; } }, "👁")));
   }
 
+  // ---------- 账号凭据：随签到预设与余额方式切换填写方式 ----------
+  const PRESETS = [
+    ["xingchi", "Xingchi（签到+抽奖+盲盒）"], ["omniai", "OmniAI（refresh token 签到）"], ["apikey-casa", "apikey.casa（每日签到）"],
+    ["agentrouter", "AgentRouter（GitHub OAuth 签到）"], ["agentrouter-account", "AgentRouter（账号登录签到）"], ["zenshi", "Zenshi（网页 Cookie 每日签到）"],
+  ];
+  const CRED_SPECS = {
+    xingchi: { mode: "token", name: "网页 refresh token", placeholder: "Xingchi 网页 refresh token" },
+    omniai: { mode: "token", name: "网页 refresh token", placeholder: "OmniAI 网页 refresh token" },
+    "apikey-casa": { mode: "token", name: "网页 refresh token", placeholder: "apikey.casa 网页 refresh token" },
+    agentrouter: { mode: "token", name: "GitHub 登录 Cookie", placeholder: "含 user_session 或 __Host-user_session_same_site 的 Cookie" },
+    "agentrouter-account": { mode: "login", name: "站点登录账号和口令" },
+    zenshi: { mode: "token", name: "zenshi_session 网页 Cookie", placeholder: "zenshi_session=…" },
+  };
+  const BALANCE_SPECS = {
+    openai: { name: "OpenAI style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key 查询余额；仅在余额接口需要专用令牌时填写。" },
+    sub2api: { name: "Sub2API style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key（Bearer）查询 usage；仅在需要专用令牌时填写。" },
+    newapi: { name: "NewAPI style", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。站点提示 New-Api-User 错误时再填写用户 ID，保存为 JSON 字符串。" },
+    none: { name: "不获取", tag: "未使用", summary: "不查询余额，无需填写 balance_key。", hint: "余额查询已关闭，该值暂不使用。" },
+  };
+  const mergedCheckin = (ctx) => L.mergeConfig({ checkin: clone(ctx.inherited.checkin) }, ctx.layer.checkin === undefined ? {} : { checkin: ctx.layer.checkin }).checkin;
+  const balanceStyleOf = (ctx) => {
+    const value = ctx.layer.balance ?? ctx.inherited.balance;
+    return value === false || value === "none" ? "none" : value === "sub2api" || value === "newapi" ? value : "openai";
+  };
+  function credSpec(checkin) {
+    if (!isObj(checkin)) return { mode: "none", title: "未启用" };
+    const preset = checkin.type === "preset" ? PRESETS.find(([id]) => id === checkin.preset) : undefined;
+    if (preset) return { ...CRED_SPECS[preset[0]], title: preset[1] };
+    return { mode: "free", title: checkin.type === "preset" ? "签到预设" : "自定义签到", name: "脚本使用的凭据" };
+  }
+  const credSummary = (spec) => spec.mode === "none" ? "未启用，无需填写 cred。"
+    : `${spec.title}，${spec.mode === "login" ? "cred 填写登录账号和口令。" : spec.mode === "token" ? `cred 填写${spec.name}。` : "cred 按脚本需要填写令牌 / Cookie 或账号登录。"}`;
+
+  function bindingHead(title, tag, required = false) {
+    return h("div", { class: "binding-head" }, h("span", { class: "inline-title" }, title), h("span", { class: `tag${required ? " req" : ""}` }, tag));
+  }
+
+  // cred 与 balance_key 一样存储字符串；token 模式直接写原文，login 模式写 {"username","secret"} JSON，free 模式可在两者间切换。
+  function credentialBinding(get, set, label, spec) {
+    if (spec.mode === "none" && get() === undefined) return null;
+    const box = h("div", { class: "binding" });
+    const loginOf = () => {
+      try { const parsed = JSON.parse(get() ?? ""); if (isObj(parsed) && (Object.hasOwn(parsed, "username") || Object.hasOwn(parsed, "secret"))) return parsed; } catch {}
+      return undefined;
+    };
+    const setLogin = (patch) => set(JSON.stringify({ username: "", secret: "", ...loginOf(), ...patch }));
+    const render = () => {
+      const value = get(), login = loginOf();
+      const mode = spec.mode === "free" ? (login ? "login" : "token") : spec.mode === "login" ? "login" : "token";
+      const picker = spec.mode === "free" ? h("select", { "aria-label": `${label} 格式`, onchange(e) {
+        if (e.target.value === "login") setLogin({}); else set("");
+        render(); touch();
+      } }, h("option", { value: "token", selected: !login }, "令牌 / Cookie"), h("option", { value: "login", selected: !!login }, "账号登录")) : null;
+      const body = mode === "login"
+        ? h("div", { class: "model-grid" },
+          h("label", { class: "inline" }, `${label} 用户名`, h("input", { type: "text", value: login?.username ?? "", "aria-label": `${label} 用户名`, autocomplete: "off", spellcheck: "false",
+            oninput(e) { setLogin({ username: e.target.value }); touch(); } })),
+          secretInput(`${label} 登录口令`, login?.secret, (next) => setLogin({ secret: next })))
+        : secretInput(label, value, set, { caption: spec.mode === "token" ? `${label}（${spec.name}）` : label, placeholder: spec.placeholder });
+      const warn = spec.mode === "none" ? "签到未启用，该 cred 暂不使用。"
+        : spec.mode === "login" && value !== undefined && value !== "" && !login ? "当前 cred 不是账号登录 JSON；填写用户名或口令后将覆盖原值。"
+        : spec.mode === "token" && login ? "当前 cred 是账号登录 JSON，与所选预设不匹配；编辑后将替换为令牌。" : null;
+      const hint = spec.mode === "login" ? "仅向同源 /api/user/login 发起登录；站点开启 Turnstile 时此预设不可用。"
+        : spec.mode === "token" ? "每个账号单独签到，凭据失效后需手动更新。" : spec.mode === "free" ? "脚本通过 ctx.credential 读取；留空则传入空字符串。" : null;
+      fill(box, bindingHead("签到凭据 cred", spec.title), picker, body,
+        warn ? h("p", { class: "hint warn" }, warn) : null, hint ? h("p", { class: "hint" }, hint) : null,
+        h("button", { type: "button", class: "link", onclick() { set(undefined); render(); touch(); } }, `清除 ${label}（使用默认凭据）`));
+    };
+    render();
+    return box;
+  }
+
   // balance_key 与 cred 一样存储字符串；只有编辑时才重写 JSON，保留原文和附加元数据。
-  function balanceKeyEditor(read, write, label) {
-    const wrap = h("div", { class: "stack" });
+  // NewAPI style 直接显示令牌与用户 ID；其他方式显示单个令牌，已有 JSON 字符串时仍显示用户 ID 以便保留。
+  function balanceBinding(read, write, label, style, note) {
+    if (style === "none" && read() === undefined) return null;
+    const spec = BALANCE_SPECS[style];
+    const box = h("div", { class: "binding" });
     const parsed = () => {
       const value = read();
       if (typeof value !== "string" || !value.trimStart().startsWith("{")) return undefined;
       try { const entry = JSON.parse(value); return isObj(entry) ? entry : undefined; } catch { return undefined; }
     };
-    const update = (part, value) => {
-      const entry = { ...parsed() };
-      if (part === "user_id" && value === "") delete entry.user_id;
-      else entry[part] = value;
-      write(JSON.stringify(entry));
+    const writeKey = (next) => {
+      const entry = parsed();
+      write(entry ? JSON.stringify({ ...entry, key: next }) : next);
+    };
+    const writeUserId = (next) => {
+      const entry = parsed();
+      if (!entry && next === "") return;
+      const object = { ...(entry ?? { key: typeof read() === "string" ? read() : "" }) };
+      if (next === "") delete object.user_id; else object.user_id = next;
+      write(JSON.stringify(object));
     };
     const render = () => {
       const entry = parsed(), value = read();
-      const mode = h("select", { "aria-label": `${label} 格式`, onchange(e) {
-        const current = read(), object = parsed();
-        if (e.target.value === "newapi") write(JSON.stringify(object ?? { key: typeof current === "string" ? current : "" }));
-        else write(typeof object?.key === "string" ? object.key : typeof current === "string" ? current : "");
-        render(); touch();
-      } }, h("option", { value: "token", selected: !entry }, "令牌 / 原始字符串"), h("option", { value: "newapi", selected: !!entry }, "NewAPI（JSON 字符串）"));
-      fill(wrap, mode, entry ? h("div", { class: "model-grid" },
-        secretInput(label, typeof entry.key === "string" ? entry.key : JSON.stringify(entry.key), (next) => update("key", next)),
-        h("label", { class: "inline" }, `${label} 用户 ID`, h("input", { type: "text", inputmode: "numeric", pattern: "[0-9]*", value: entry.user_id ?? "", placeholder: "可选，正整数", "aria-label": `${label} 用户 ID`, autocomplete: "off", spellcheck: "false",
-          oninput(e) { update("user_id", e.target.value); touch(); } })))
-        : secretInput(label, typeof value === "string" || value === undefined ? value : JSON.stringify(value), write),
-        h("p", { class: "hint" }, "仅绑定当前账号或池密钥。账号池的 balance_key 优先于池内绑定；未配置时 OpenAI / Sub2API 使用 API key，NewAPI 不查询余额。NewAPI 请填写系统访问令牌，不使用模型 key；可选用户 ID 保存为 JSON 字符串。JSON 原文可在 JSON 源码中编辑。"),
+      const body = style === "newapi" || entry
+        ? h("div", { class: "model-grid" },
+          secretInput(label, entry ? (typeof entry.key === "string" ? entry.key : JSON.stringify(entry.key)) : typeof value === "string" || value === undefined ? value : JSON.stringify(value), writeKey,
+            { caption: `${label}（系统访问令牌）`, placeholder: "系统访问令牌" }),
+          h("label", { class: "inline" }, `${label} 用户 ID`, h("input", { type: "text", inputmode: "numeric", pattern: "[0-9]*", value: entry?.user_id ?? "", placeholder: "可选，正整数", "aria-label": `${label} 用户 ID`, autocomplete: "off", spellcheck: "false",
+            oninput(e) { writeUserId(e.target.value); touch(); } })))
+        : secretInput(label, typeof value === "string" || value === undefined ? value : JSON.stringify(value), write, { placeholder: "留空使用 API key" });
+      const warn = style === "none" ? spec.hint : entry && style !== "newapi" ? "JSON 字符串中的 user_id 仅 NewAPI style 使用。" : null;
+      fill(box, bindingHead("余额令牌 balance_key", `${spec.name} · ${spec.tag}`, style === "newapi"), body,
+        warn ? h("p", { class: "hint warn" }, warn) : h("p", { class: "hint" }, spec.hint),
+        note ? h("p", { class: "hint" }, note) : null,
         h("button", { type: "button", class: "link", onclick() { write(undefined); render(); touch(); } }, `清除 ${label}（使用默认余额凭据）`));
     };
     render();
-    return wrap;
+    return box;
   }
 
   // 任意嵌套选项按实际类型编辑；对象键与数组位置不解析为路径，保留自定义字段。
@@ -421,26 +501,12 @@
       const next = entries().slice(); next[index] = value;
       write(Array.isArray(read()) || next.length !== 1 ? next : next[0]);
     };
-    const credential = (get, set, label) => {
-      const box = h("div", { class: "stack" });
-      let login;
-      try { const parsed = JSON.parse(get() ?? ""); if (isObj(parsed) && (Object.hasOwn(parsed, "username") || Object.hasOwn(parsed, "secret"))) login = parsed; } catch {}
-      const render = () => {
-        const mode = h("select", { "aria-label": `${label} 格式`, onchange(e) {
-          if (e.target.value === "login") { login = login ?? { username: "", secret: "" }; set(JSON.stringify(login)); }
-          else { login = undefined; set(""); }
-          render(); touch();
-        } }, h("option", { value: "token", selected: !login }, "令牌 / Cookie"), h("option", { value: "login", selected: !!login }, "账号登录"));
-        fill(box, mode, login ? h("div", { class: "model-grid" },
-          h("label", { class: "inline" }, `${label} 用户名`, h("input", { type: "text", value: login.username ?? "", "aria-label": `${label} 用户名`, oninput(e) { login.username = e.target.value; set(JSON.stringify(login)); touch(); } })),
-          secretInput(`${label} 登录口令`, login.secret, (value) => { login.secret = value; set(JSON.stringify(login)); }))
-          : secretInput(label, get(), set),
-          h("button", { type: "button", class: "link", onclick() { set(undefined); login = undefined; render(); touch(); } }, `清除 ${label}（使用默认凭据）`));
-      };
-      render(); return box;
-    };
+    const spec = credSpec(mergedCheckin(ctx)), style = balanceStyleOf(ctx);
+    const summary = h("div", { class: "binding-summary" },
+      h("p", { class: "hint" }, h("strong", {}, "签到："), credSummary(spec)),
+      h("p", { class: "hint" }, h("strong", {}, "余额："), `${BALANCE_SPECS[style].name}，${BALANCE_SPECS[style].summary}`));
     const render = () => {
-      fill(wrap, read() === undefined ? h("p", { class: "hint" }, inherited === undefined ? "尚未配置 API key。" : "正在继承 API key；添加或编辑前可复制继承配置。") : null,
+      fill(wrap, summary, read() === undefined ? h("p", { class: "hint" }, inherited === undefined ? "尚未配置 API key。" : "正在继承 API key；添加或编辑前可复制继承配置。") : null,
         ...entries().map((entry, index) => {
           const get = () => entries()[index];
           const pool = isObj(entry) && Object.hasOwn(entry, "keys");
@@ -463,17 +529,17 @@
             return h("div", { class: "key-pool" }, secretInput(keyLabel, isObj(binding) ? binding.key : binding, (value) => {
               if (isObj(current())) put("key", value);
               else set("keys", get().keys.map((item, i) => i === keyIndex ? value : item));
-            }), credential(() => current()?.cred, (value) => put("cred", value), `${keyLabel} cred`),
-            balanceKeyEditor(() => current()?.balance_key, (value) => put("balance_key", value), `${keyLabel} balance_key`),
+            }), credentialBinding(() => current()?.cred, (value) => put("cred", value), `${keyLabel} cred`, spec),
+            balanceBinding(() => current()?.balance_key, (value) => put("balance_key", value), `${keyLabel} balance_key`, style),
             h("button", { type: "button", class: "link", onclick() { set("keys", get().keys.filter((_, i) => i !== keyIndex)); renderKeys(); touch(); } }, `移除 ${keyLabel}`));
           }), h("button", { type: "button", class: "ghost", onclick() { set("keys", [...get().keys, ""]); renderKeys(); touch(); } }, `添加 ${label} 池密钥`));
           if (pool) renderKeys();
-          return h("div", { class: "model" }, h("div", { class: "row" }, h("strong", { class: "grow" }, pool ? `${label} · 密钥池` : label),
+          return h("div", { class: "model account" }, h("div", { class: "row" }, h("strong", { class: "grow" }, pool ? `${label} · 密钥池` : label),
             h("button", { type: "button", class: "icon", "aria-label": `移除 ${label}`, onclick() { const next = entries().filter((_, i) => i !== index); write(next.length ? next : undefined); render(); touch(); } }, "✕")),
             h("div", { class: "model-grid" }, metadata("id", "账号 ID（可选）"), metadata("name", "显示名称（可选）")),
             pool ? keys : secretInput(`${label} API key`, isObj(entry) ? entry.key : entry, (value) => { if (isObj(get())) set("key", value); else update(index, value); }),
-            credential(() => get()?.cred, (value) => set("cred", value), `${label} cred`),
-            balanceKeyEditor(() => get()?.balance_key, (value) => set("balance_key", value), `${label} balance_key`));
+            credentialBinding(() => get()?.cred, (value) => set("cred", value), `${label} cred`, spec),
+            balanceBinding(() => get()?.balance_key, (value) => set("balance_key", value), `${label} balance_key`, style, pool ? "账号池级 balance_key 优先于池内各密钥的 balance_key。" : null));
         }), h("div", { class: "model-toolbar" },
           inherited !== undefined && read() === undefined ? h("button", { type: "button", class: "secondary small", onclick() { write(clone(inherited)); render(); touch(); } }, "复制继承的账号配置") : null,
           h("button", { type: "button", class: "ghost", onclick() { write([...entries(), ""]); render(); touch(); } }, "添加 API key 账号"),
@@ -588,13 +654,8 @@
               : apikeyCasa ? "apikey.casa 每日签到：对应 API key 对象的 cred 填网页 refresh token；首次换取 access token 后持久化，收到明确 401 时刷新并重试一次。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
               : "使用首个 Base URL 的同源面板 API 完成当日签到及有限次数的抽奖、开盲盒；对应 API key 对象的 cred 填网页 refresh token，首次签到获取 access token。轮换后的令牌保存在私有签到状态，不回写原始配置；refresh token 失效需手动更新。" },
       h("select", { "aria-label": "签到预设", onchange(e) { ctx.set(["checkin", "preset"], e.target.value); renderMain(); touch(); } },
-        h("option", { value: "xingchi", selected: effective.preset === "xingchi" }, "Xingchi（签到+抽奖+盲盒）"),
-        h("option", { value: "omniai", selected: omniai }, "OmniAI（refresh token 签到）"),
-        h("option", { value: "apikey-casa", selected: apikeyCasa }, "apikey.casa（每日签到）"),
-        h("option", { value: "agentrouter", selected: agentrouter }, "AgentRouter（GitHub OAuth 签到）"),
-        h("option", { value: "agentrouter-account", selected: agentrouterAccount }, "AgentRouter（账号登录签到）"),
-        h("option", { value: "zenshi", selected: zenshi }, "Zenshi（网页 Cookie 每日签到）"),
-        ! ["xingchi", "omniai", "apikey-casa", "agentrouter", "agentrouter-account", "zenshi"].includes(effective.preset) ? h("option", { value: effective.preset ?? "", selected: true }, "请选择有效预设") : null)) : null,
+        PRESETS.map(([id, text]) => h("option", { value: id, selected: effective.preset === id }, text)),
+        !PRESETS.some(([id]) => id === effective.preset) ? h("option", { value: effective.preset ?? "", selected: true }, "请选择有效预设") : null)) : null,
       custom ? field(ctx, { path: ["checkin", "type"], label: "自定义方式", wide: true, hint: "函数体与模块共用 source，切换后请按对应格式检查代码。" },
         h("select", { "aria-label": "自定义方式", onchange: (e) => switchMode(e.target.value) },
           h("option", { value: "code", selected: code }, "异步函数体"),
@@ -843,60 +904,65 @@
   function sections(kind, protocol) {
     const provider = kind === "provider";
     const responsesOnly = () => protocol !== undefined && protocol !== "responses";
-    const out = [];
-    out.push({ title: "基本", fields: [
-      { type: "bool", path: ["enabled"], label: "启用", def: true, hint: "关闭后不再注册，数据保留。" },
-      { type: "text", path: ["name"], label: "显示名称", hint: "默认使用供应商 ID。" },
-      { type: "select", path: ["protocol"], label: "上游协议", options: ["responses", "chat", "anthropic"], def: "responses", rerender: true, hint: "决定请求路径：/responses、/chat/completions 或 /messages。" },
-      { type: "text", path: ["icon"], label: "图标 URL / 路径", hint: "留空则自动获取站点图标。" },
-      ...(provider ? [{ type: "templates", path: ["templates"], label: "引用模板", wide: true, hint: "按顺序覆盖全局设置，供应商自身优先。" }] : []),
-    ] });
-    out.push({ title: "连接", fields: [
-      { type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" },
-      { type: "keyConfig", path: ["key"], label: "API key / 账号池", wide: true, hint: "每项注册为独立 Magpie 账号。可填写账号 ID、显示名称、cred（签到凭据）和 balance_key；账号池可添加多把密钥并分别绑定凭据。" },
-      { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "不要放 Authorization，认证使用密钥。" },
-      B(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
-      B(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
-      { type: "int", path: ["timeoutMs"], label: "静默超时（ms）", min: 0, def: 120000, hint: "两个事件之间的最长等待，0 为不限。" },
-    ] });
-    out.push({ title: "模型", fields: [{ type: "models", path: ["models"], label: "模型列表", wide: true, noReset: false }] });
-    out.push({ title: "压缩策略", fields: [
-      { type: "int", path: ["maxMessages"], label: "消息数上限", min: 0, max: 100000, def: 0, hint: "消息数超过该值才压缩；0 或留空表示不压缩。" },
-      { type: "ratio", path: ["compactionTargetRatio"], label: "压缩目标比例", min: 0, max: 1, def: 0.5, hint: "压缩后保留 maxMessages 的此比例（0–1）。" },
-      { type: "ratio", path: ["maxRetainedRatio"], label: "强制压缩阈值", min: 0, max: 1, hint: "保留比例超过此值时强制压缩整个历史；留空则禁用。" },
-      B(["enablePack"], "启用 pack", "最后一级压缩；关闭后全部失败会返回 422。", { def: true }),
-      B(["compactionNotice"], "压缩后输出提示", "压缩成功后先输出一条提示。", { def: false }),
-      { type: "int", path: ["maxRequests"], label: "session ID 轮换（请求数）", min: 0, max: 100000, def: 0, hint: "每成功推理这么多次后更换 session ID。" },
-      { type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, hint: "提示模型节约上下文，仅在 maxMessages > 0 时注入。" },
-    ] });
-    out.push({ title: "摘要", fields: [
-      B(["summary", "enabled"], "启用摘要", "关闭后跳过摘要阶段。", { def: true }),
-      { type: "providerRef", path: ["summary", "provider"], label: "摘要服务", hint: "默认使用当前供应商，也可选其他已启用的供应商。" },
-      { type: "text", path: ["summary", "model"], label: "摘要模型", hint: "别名或实际 ID；所选供应商未配置 models 时必填。" },
-      { type: "int", path: ["summary", "timeoutMs"], label: "摘要超时（ms）", min: 0, def: 25000 },
-      { type: "int", path: ["summary", "maxTokens"], label: "摘要输出 token 上限", min: 0, def: 2048, hint: "0 表示不限制，由上游决定。" },
-      { type: "int", path: ["summary", "maxInputChars"], label: "摘要输入字符上限", min: 0, def: 200000, hint: "0 为不限。" },
-      { type: "textarea", path: ["summary", "prompt"], label: "摘要提示词", wide: true, rows: 4, hint: "替换默认摘要提示词；留空使用默认值。" },
-    ] });
-    out.push({ title: "Responses 原生压缩", note: protocol !== undefined && protocol !== "responses" ? "仅 responses 协议生效。" : "", fields: [
-      B(["responses", "enabled"], "启用原生压缩", "关闭后跳过原生压缩，直接进入摘要。", { def: true }),
-      { type: "int", path: ["responses", "timeoutMs"], label: "单次尝试超时（ms）", min: 0, def: 25000, hint: "0 为不限。" },
-      { type: "int", path: ["responses", "maxInputChars"], label: "历史前缀字符上限", min: 0, def: 2000000, hint: "0 为不限。" },
-    ] });
-    out.push({ title: "能力", fields: [
-      { type: "balance", path: ["balance"], label: "余额显示", def: "openai", hint: "选择余额查询接口样式；默认使用 OpenAI style。仅用于显示，不影响路由或推理。" },
-      B(["enableSearch"], "通用搜索", "向 Magpie 注册搜索能力，支持 responses 和 anthropic。", { def: false, disabled: protocol === "chat" }),
-      B(["enableAlphaSearch"], "Alpha 搜索", "仅 responses；宿主可能不转发，详见 README。", { def: false, disabled: responsesOnly() }),
-      B(["enableWebSocket"], "WebSocket 传输", "仅 responses；声明支持 WebSocket 传输。", { def: false, disabled: responsesOnly() }),
-    ] });
-    out.push({ title: "供应商签到", fields: [
-      { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "签到策略可全局或按模板继承；签到凭据需通过每个 API key 对象的 cred 单独绑定，每个账号独立注册。" },
-    ] });
-    out.push({ title: "诊断与存储", fields: [
-      B(["diagnostics"], "诊断日志", "记录结构与压缩结果到 diagnostics.jsonl，不含正文和凭据。", { def: false }),
-      { type: "text", path: ["stateDir"], label: "状态目录", wide: true, hint: "存放对话状态，每个供应商需使用独立目录；留空使用默认位置。" },
-    ] });
-    return out;
+    // 顺序按依赖排列：余额与签到先于账号，账号卡片里的 cred / balance_key 随二者自动切换。
+    return [
+      { title: "基本", desc: "名称、协议与模板引用。", fields: [
+        { type: "bool", path: ["enabled"], label: "启用", def: true, hint: "关闭后不再注册，数据保留。" },
+        { type: "text", path: ["name"], label: "显示名称", hint: "默认使用供应商 ID。" },
+        { type: "select", path: ["protocol"], label: "上游协议", options: ["responses", "chat", "anthropic"], def: "responses", rerender: true, hint: "决定请求路径：/responses、/chat/completions 或 /messages。" },
+        { type: "text", path: ["icon"], label: "图标 URL / 路径", hint: "留空则自动获取站点图标。" },
+        ...(provider ? [{ type: "templates", path: ["templates"], label: "引用模板", wide: true, hint: "按顺序覆盖全局设置，供应商自身优先。" }] : []),
+      ] },
+      { title: "连接", desc: "上游地址、请求头与传输选项。", fields: [
+        { type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" },
+        { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "不要放 Authorization，认证使用密钥。" },
+        B(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
+        B(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
+        { type: "int", path: ["timeoutMs"], label: "静默超时（ms）", min: 0, def: 120000, hint: "两个事件之间的最长等待，0 为不限。" },
+      ] },
+      { title: "余额查询", desc: "选择余额接口样式，账号卡片里的 balance_key 随之切换。", fields: [
+        { type: "balance", path: ["balance"], label: "余额显示", def: "openai", hint: "选择余额查询接口样式；默认使用 OpenAI style。仅用于显示，不影响路由或推理。" },
+      ] },
+      { title: "供应商签到", desc: "选择签到方式，账号卡片里的 cred 随所选预设切换。", fields: [
+        { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "签到策略可全局或按模板继承；签到凭据需通过每个 API key 对象的 cred 单独绑定，每个账号独立注册。" },
+      ] },
+      { title: "账号与密钥", desc: "每项注册为独立 Magpie 账号。", fields: [
+        { type: "keyConfig", path: ["key"], label: "API key / 账号池", wide: true, hint: "可填写账号 ID、显示名称、cred（签到凭据）和 balance_key（余额令牌）；账号池可添加多把密钥并分别绑定凭据。cred 与 balance_key 的填写方式随上方签到预设和余额方式自动切换。" },
+      ] },
+      { title: "模型", desc: "自动获取、ID 列表或手动声明。", fields: [{ type: "models", path: ["models"], label: "模型列表", wide: true, noReset: false }] },
+      { title: "压缩策略", desc: "触发条件、保留比例与提示词。", fields: [
+        { type: "int", path: ["maxMessages"], label: "消息数上限", min: 0, max: 100000, def: 0, hint: "消息数超过该值才压缩；0 或留空表示不压缩。" },
+        { type: "ratio", path: ["compactionTargetRatio"], label: "压缩目标比例", min: 0, max: 1, def: 0.5, hint: "压缩后保留 maxMessages 的此比例（0–1）。" },
+        { type: "ratio", path: ["maxRetainedRatio"], label: "强制压缩阈值", min: 0, max: 1, hint: "保留比例超过此值时强制压缩整个历史；留空则禁用。" },
+        B(["enablePack"], "启用 pack", "最后一级压缩；关闭后全部失败会返回 422。", { def: true }),
+        B(["compactionNotice"], "压缩后输出提示", "压缩成功后先输出一条提示。", { def: false }),
+        { type: "int", path: ["maxRequests"], label: "session ID 轮换（请求数）", min: 0, max: 100000, def: 0, hint: "每成功推理这么多次后更换 session ID。" },
+        { type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, hint: "提示模型节约上下文，仅在 maxMessages > 0 时注入。" },
+      ] },
+      { title: "摘要", desc: "摘要阶段的服务、模型与限额。", collapsed: true, fields: [
+        B(["summary", "enabled"], "启用摘要", "关闭后跳过摘要阶段。", { def: true }),
+        { type: "providerRef", path: ["summary", "provider"], label: "摘要服务", hint: "默认使用当前供应商，也可选其他已启用的供应商。" },
+        { type: "text", path: ["summary", "model"], label: "摘要模型", hint: "别名或实际 ID；所选供应商未配置 models 时必填。" },
+        { type: "int", path: ["summary", "timeoutMs"], label: "摘要超时（ms）", min: 0, def: 25000 },
+        { type: "int", path: ["summary", "maxTokens"], label: "摘要输出 token 上限", min: 0, def: 2048, hint: "0 表示不限制，由上游决定。" },
+        { type: "int", path: ["summary", "maxInputChars"], label: "摘要输入字符上限", min: 0, def: 200000, hint: "0 为不限。" },
+        { type: "textarea", path: ["summary", "prompt"], label: "摘要提示词", wide: true, rows: 4, hint: "替换默认摘要提示词；留空使用默认值。" },
+      ] },
+      { title: "Responses 原生压缩", desc: "仅 responses 协议使用。", collapsed: true, note: protocol !== undefined && protocol !== "responses" ? "仅 responses 协议生效。" : "", fields: [
+        B(["responses", "enabled"], "启用原生压缩", "关闭后跳过原生压缩，直接进入摘要。", { def: true }),
+        { type: "int", path: ["responses", "timeoutMs"], label: "单次尝试超时（ms）", min: 0, def: 25000, hint: "0 为不限。" },
+        { type: "int", path: ["responses", "maxInputChars"], label: "历史前缀字符上限", min: 0, def: 2000000, hint: "0 为不限。" },
+      ] },
+      { title: "搜索与传输", desc: "联网搜索与 WebSocket 能力声明。", collapsed: true, fields: [
+        B(["enableSearch"], "通用搜索", "向 Magpie 注册搜索能力，支持 responses 和 anthropic。", { def: false, disabled: protocol === "chat" }),
+        B(["enableAlphaSearch"], "Alpha 搜索", "仅 responses；宿主可能不转发，详见 README。", { def: false, disabled: responsesOnly() }),
+        B(["enableWebSocket"], "WebSocket 传输", "仅 responses；声明支持 WebSocket 传输。", { def: false, disabled: responsesOnly() }),
+      ] },
+      { title: "诊断与存储", desc: "诊断日志与对话状态目录。", collapsed: true, fields: [
+        B(["diagnostics"], "诊断日志", "记录结构与压缩结果到 diagnostics.jsonl，不含正文和凭据。", { def: false }),
+        { type: "text", path: ["stateDir"], label: "状态目录", wide: true, hint: "存放对话状态，每个供应商需使用独立目录；留空使用默认位置。" },
+      ] },
+    ];
   }
 
   function renderField(ctx, def) {
@@ -931,11 +997,27 @@
       : kind === "template" ? [armed("删除", () => removeEntry(kind, name))] : [];
     errorSlots = new Map();
     const defs = sections(kind, protocol);
+    const scopeErrors = errorsFor(scopeOf(state.sel));
+    const ids = defs.map((_, i) => `sec-${i}`);
+    // 折叠卡片：用户手动展开/收起优先；否则有已填写的值或校验问题时自动展开。
+    const sectionOpen = (s) => scopeErrors.some((e) => s.fields.some((f) => e.field.startsWith(f.path.join("."))))
+      || (state.open.has(s.title) ? state.open.get(s.title) : s.fields.some((f) => getPath(layer, f.path) !== undefined));
+    const jump = (index) => {
+      const el = document.getElementById(ids[index]);
+      if (!el) return;
+      if (el.tagName === "DETAILS") el.open = true;
+      el.scrollIntoView();
+    };
+    const head = (s) => [h("h3", {}, s.title), s.desc ? h("p", { class: "card-desc" }, s.desc) : null];
+    const body = (s) => [s.note ? h("p", { class: "hint warn" }, s.note) : null, h("div", { class: "grid" }, s.fields.map((f) => renderField(ctx, f)))];
+    const card = (s, index) => s.collapsed
+      ? h("details", { class: "card collapsible", id: ids[index], open: sectionOpen(s), ontoggle: (e) => state.open.set(s.title, e.target.open) }, h("summary", {}, head(s)), body(s))
+      : h("section", { class: "card", id: ids[index] }, head(s), body(s));
     fill(main, 
       h("div", { class: "page-head" }, h("div", {}, h("h2", {}, title), h("p", { class: "intro" }, intro)), h("div", { class: "actions" }, actions)),
+      h("nav", { class: "jump", "aria-label": "页内导航" }, defs.map((s, index) => h("button", { type: "button", class: "chip-link", onclick: () => jump(index) }, s.title))),
       identityRow ? h("section", { class: "card" }, h("h3", {}, kind === "provider" ? "标识" : "名称"), h("div", { class: "grid" }, identityRow)) : null,
-      ...defs.map((s) => h("section", { class: "card" }, h("h3", {}, s.title), s.note ? h("p", { class: "hint warn" }, s.note) : null,
-        h("div", { class: "grid" }, s.fields.map((f) => renderField(ctx, f))))));
+      defs.map(card));
   }
 
   // ---------- JSON 源码 ----------
@@ -1016,9 +1098,10 @@
   function renderMain() {
     renderVersion++;
     ensureSelection();
-    const top = main.scrollTop;
+    const top = main.scrollTop, y = window.scrollY;
     if (state.sel.kind === "json") renderJson(); else renderForm();
     main.scrollTop = top;
+    if (y) window.scrollTo(0, y);
   }
 
   // ---------- 保存 / 还原 ----------

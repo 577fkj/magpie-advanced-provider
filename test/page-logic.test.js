@@ -450,6 +450,37 @@ test("签到凭据数量不匹配时迁移按钮不保存配置", async () => {
   assert.match(page.roots.status.textContent, /数量必须为 1 或与 API key 账号数量一致/);
 });
 
+test("账号卡片的 cred 与 balance_key 随签到预设和余额方式切换填写方式", async () => {
+  const page = await loadPage(wrap({ ...base, key: [{ key: "k1" }, { id: "pool", keys: ["k2"] }] }));
+  const labels = () => page.all().map((el) => el.attrs["aria-label"]).filter(Boolean);
+  assert.ok(!labels().includes("账号 1 cred"), "未启用签到时不显示 cred");
+  assert.ok(labels().includes("账号 1 balance_key"), "默认 OpenAI style 的 balance_key 可选");
+  assert.ok(!labels().includes("账号 1 balance_key 用户 ID"), "OpenAI style 不显示用户 ID");
+  assert.match(page.roots.main.textContent, /未启用，无需填写 cred/);
+
+  page.byLabel("签到方式").fire("change", "preset");
+  assert.match(page.roots.main.textContent, /cred 填写网页 refresh token/);
+  assert.ok(labels().includes("账号 1 cred") && labels().includes("账号 2 池密钥 1 cred"));
+  assert.ok(!labels().includes("账号 1 cred 格式"), "令牌类预设没有格式选择");
+
+  page.byLabel("签到预设").fire("change", "agentrouter-account");
+  assert.ok(labels().includes("账号 1 cred 用户名") && labels().includes("账号 1 cred 登录口令"), "账号登录预设直接显示用户名与口令");
+  page.byLabel("账号 1 cred 用户名").fire("input", "alice");
+  page.byLabel("账号 1 cred 登录口令").fire("input", "pw");
+  page.byLabel("账号 2 cred 用户名").fire("input", "bob");
+  page.byLabel("账号 2 cred 登录口令").fire("input", "pw2");
+
+  page.byLabel("余额显示").fire("change", "newapi");
+  assert.ok(labels().includes("账号 1 balance_key 用户 ID"), "NewAPI style 显示令牌与用户 ID");
+  page.byLabel("账号 1 balance_key").fire("input", "tok");
+  page.byLabel("账号 1 balance_key 用户 ID").fire("input", "7");
+  page.byLabel("余额显示").fire("change", "none");
+  assert.ok(labels().includes("账号 1 balance_key"), "已有值仍可见以便清除");
+  assert.ok(!labels().includes("账号 2 池密钥 1 balance_key"), "无值时不显示");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.key[0], { key: "k1", cred: JSON.stringify({ username: "alice", secret: "pw" }), balance_key: JSON.stringify({ key: "tok", user_id: "7" }) });
+});
+
 test("签到 UI 使用每个 API key 绑定的 cred，不提供独立签到凭据字段", async () => {
   const page = await loadPage(wrap({ ...base, key: { key: "api-key", cred: "account-refresh" }, checkin: { type: "preset", preset: "xingchi" } }));
   assert.equal(page.byLabel("签到凭据（credential）"), undefined);
@@ -573,7 +604,7 @@ test("API key 简写、兼容别名和账号池通过表单编辑，未修改保
 });
 
 test("账号池逐密钥编辑凭据、余额密钥和账号登录，保存不串改其他账号", async () => {
-  const page = await loadPage(wrap({ ...base, key: [{ key: "first", cred: "first-cred" }, { id: "pool", keys: ["second", { key: "third", cred: "third-cred", extra: true }] }] }));
+  const page = await loadPage(wrap({ ...base, checkin: { type: "code", source: "return {};" }, key: [{ key: "first", cred: "first-cred" }, { id: "pool", keys: ["second", { key: "third", cred: "third-cred", extra: true }] }] }));
   page.byLabel("账号 2 池密钥 1").fire("input", "new-second");
   page.byLabel("账号 2 池密钥 1 cred").fire("input", "second-cred");
   page.byLabel("账号 2 池密钥 2 balance_key").fire("input", "third-balance");
@@ -650,13 +681,12 @@ test("账号和池绑定各只有一个余额字符串，格式切换和清除�
   const first = { key: "api-one", cred: "first-cred", balance_key: JSON.stringify({ key: "one", user_id: 1, metadata: { keep: true } }) };
   const binding = { key: "api-three", extra: "binding", balance_key: JSON.stringify({ key: "three", user_id: "3", note: "keep" }) };
   const pool = { id: "pool", balance_key: "pool", keys: ["api-two", binding] };
-  const page = await loadPage(wrap({ ...base, key: [first, pool] }));
+  const page = await loadPage(wrap({ ...base, balance: "newapi", key: [first, pool] }));
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().providers.main.key, [first, pool]);
   page.byLabel("账号 1 balance_key 用户 ID").fire("input", "");
   page.byLabel("账号 2 balance_key").fire("input", "pool-edited");
   page.byLabel("账号 2 池密钥 1 balance_key").fire("input", "two");
-  page.byLabel("账号 2 池密钥 1 balance_key 格式").fire("change", "newapi");
   assert.equal(page.byLabel("账号 2 池密钥 1 balance_key").value, "two");
   page.byLabel("账号 2 池密钥 1 balance_key 用户 ID").fire("input", "002");
   page.byLabel("账号 2 池密钥 2 balance_key 用户 ID").fire("input", "4");
@@ -669,10 +699,10 @@ test("账号和池绑定各只有一个余额字符串，格式切换和清除�
     ] },
   ]);
   clickButton(page, "清除 账号 2 balance_key（使用默认余额凭据）");
-  page.byLabel("账号 2 池密钥 1 balance_key 格式").fire("change", "token");
+  page.byLabel("账号 2 池密钥 1 balance_key 用户 ID").fire("input", "");
   await page.roots.save.fire("click");
   assert.equal(Object.hasOwn(page.saved().providers.main.key[1], "balance_key"), false);
-  assert.equal(page.saved().providers.main.key[1].keys[0].balance_key, "two");
+  assert.equal(page.saved().providers.main.key[1].keys[0].balance_key, JSON.stringify({ key: "two" }));
   assert.equal(page.byLabel("账号 1 balance_key 2"), undefined);
 });
 
