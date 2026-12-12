@@ -91,14 +91,14 @@ test("余额样式在供应商、全局与模板中的页面校验和服务端�
     (balance) => wrap({ ...base }, { global: { balance } }),
     (balance) => wrap({ ...base, templates: ["t"] }, { templates: { t: { balance } } }),
   ];
-  const valid = [undefined, true, false, "openai", "sub2api", "none"];
+  const valid = [undefined, true, false, "openai", "sub2api", "newapi", "none"];
   const invalid = [null, "true", "false", "OpenAI", "", 0, 1, {}, []];
   for (const place of placements) for (const [values, expected] of [[valid, true], [invalid, false]]) for (const balance of values) {
     const options = place(balance);
     const errors = L.validateAll(options);
     assert.equal(errors.length === 0, expected, JSON.stringify(options));
     assert.equal(await serverAccepts(options), expected, JSON.stringify(options));
-    if (!expected) assert.ok(errors.some((e) => e.field === "balance" && e.message === "必须是 openai、sub2api、none 或布尔值"));
+    if (!expected) assert.ok(errors.some((e) => e.field === "balance" && e.message === "必须是 openai、sub2api、newapi、none 或布尔值"));
   }
 });
 
@@ -345,11 +345,13 @@ test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并�
   const select = () => page.byLabel("余额显示");
   assert.equal(selected(select()).value, "", "供应商使用继承项而不是写入模板值");
   assert.equal(selected(select()).textContent, "继承（Sub2API style）", "供应商继承模板值");
-  assert.deepEqual(select().children.slice(1, 4).map((option) => option.textContent), ["OpenAI style", "Sub2API style", "不获取"]);
+  assert.deepEqual(select().children.slice(1).map((option) => option.textContent), ["OpenAI style", "Sub2API style", "NewAPI style", "不获取"]);
+  assert.match(page.field("余额查询密钥").textContent, /NewAPI 必须在 balance_key 填写系统访问令牌，不使用模型 key，未填则不查询/);
+  assert.match(page.field("余额查询密钥").textContent, /headers.New-Api-User 设置用户 ID/);
 
-  select().fire("change", "none");
+  select().fire("change", "newapi");
   await page.roots.save.fire("click");
-  assert.equal(page.saved().providers.main.balance, "none");
+  assert.equal(page.saved().providers.main.balance, "newapi");
   page.field("余额显示").children[0].children.find((el) => el.tag === "button").fire("click");
   assert.equal(selected(select()).value, "", "供应商重置后恢复模板继承");
   await page.roots.save.fire("click");
@@ -357,6 +359,13 @@ test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并�
 
   page.nav("t").fire("click");
   assert.equal(selected(select()).value, "sub2api");
+  select().fire("change", "newapi");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().templates.t.balance, "newapi");
+  page.nav("main").fire("click");
+  assert.equal(selected(select()).textContent, "继承（NewAPI style）");
+  page.nav("t").fire("click");
+  assert.equal(selected(select()).value, "newapi");
   page.field("余额显示").children[0].children.find((el) => el.tag === "button").fire("click");
   assert.equal(selected(select()).value, "");
   assert.equal(selected(select()).textContent, "继承（OpenAI style）", "模板界面继承全局值");
@@ -365,13 +374,13 @@ test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并�
 
   page.nav("全局设置").fire("click");
   assert.equal(selected(select()).value, "openai");
-  select().fire("change", "none");
+  select().fire("change", "newapi");
   await page.roots.save.fire("click");
-  assert.equal(page.saved().global.balance, "none");
+  assert.equal(page.saved().global.balance, "newapi");
   page.nav("t").fire("click");
-  assert.equal(selected(select()).textContent, "继承（不获取）");
+  assert.equal(selected(select()).textContent, "继承（NewAPI style）");
   page.nav("main").fire("click");
-  assert.equal(selected(select()).textContent, "继承（不获取）", "供应商继承模板和全局更新后的配置");
+  assert.equal(selected(select()).textContent, "继承（NewAPI style）", "供应商继承模板和全局更新后的配置");
 });
 
 test("旧余额布尔值显示等效选项且未编辑保存时保留原值", async () => {
@@ -397,7 +406,7 @@ test("无效余额配置保持可见并阻止保存", async () => {
   assert.match(selector.children.find((option) => option.selected).textContent, /unknown-style/);
   await page.roots.save.fire("click");
   assert.equal(page.saved(), undefined);
-  assert.match(page.roots.status.textContent, /openai、sub2api、none 或布尔值/);
+  assert.match(page.roots.status.textContent, /openai、sub2api、newapi、none 或布尔值/);
 });
 
  test("旧版签到凭据迁移按钮会绑定各账号凭据并自动保存", async () => {

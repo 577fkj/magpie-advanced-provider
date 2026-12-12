@@ -74,7 +74,7 @@ test("balance modes accept legacy booleans and omit usage when disabled", async 
   assert.equal(requests, 0);
   for (const balance of [null, "true", "false", "", "OpenAI", 0, {}, []]) assert.throws(() => providerSettings({ ...base, balance }, base.id), /balance/);
   for (const balance_key of ["", "  ", 1, {}, []]) assert.throws(() => providerSettings({ ...base, balance_key }, base.id), /balance_key/);
-  for (const balance of [undefined, true, false, "openai", "sub2api", "none"]) assert.doesNotThrow(() => providerSettings({ ...base, balance }, base.id));
+  for (const balance of [undefined, true, false, "openai", "sub2api", "newapi", "none"]) assert.doesNotThrow(() => providerSettings({ ...base, balance }, base.id));
 });
 
 test("Sub2API mode lazily queries only usage on the first API base with each normalized key", async (t) => {
@@ -97,6 +97,144 @@ test("Sub2API mode lazily queries only usage on the first API base with each nor
   assert.equal(requests.length, 0);
   assert.deepEqual(await hooks.auth.usage(), windowFor(16.25));
   assert.equal(requests.length, 2);
+});
+
+test("NewAPI native usage reads system balance tokens without exposing inference credentials", async (t) => {
+  const calls = [];
+  mockFetch(t, async (url, init) => {
+    const token = init.headers.get("authorization");
+    calls.push([url.href, token]);
+    assert.equal(url.href, "https://billing.example/proxy/api/user/self");
+    assert.ok(["system-a", "system-b"].includes(token));
+    assert.equal(init.headers.get("new-api-user"), "42");
+    assert.equal(init.headers.get("accept"), "application/json");
+    assert.equal(init.headers.get("x-api-key"), null);
+    assert.equal(init.headers.get("api-key"), null);
+    assert.equal(init.headers.get("originator"), null);
+    assert.equal(init.headers.get("x-custom"), "kept");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.protocol, "http1.1");
+    assert.deepEqual(init.tls, { rejectUnauthorized: false });
+    return Response.json({ success: true, data: { quota: token === "system-a" ? "625000" : 1000000, used_quota: 9000000 } });
+  });
+  const config = { ...base, balance: "newapi", protocol: "anthropic", http1Only: true, rejectUnauthorized: false,
+    baseURL: ["https://billing.example/proxy/v1", "https://backup.example/v1"],
+    key: { id: "pool", keys: [{ key: "model-a", balance_key: " system-a " }, "model-without-token",
+      { key: "model-b", balance_key: "system-b" }, { key: "model-c", balance_key: "system-a" }] },
+    headers: { "New-Api-User": "42", "x-custom": "kept", Authorization: "stale", "x-api-key": "stale", "api-key": "stale" } };
+  const hooks = await plugin(client, { providers: { billing: config } });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await hooks.auth.usage(), windowFor(3.25));
+  assert.equal(calls.length, 2);
+  assert.equal(config.key.keys[0].key, "model-a");
+});
+
+test("NewAPI respects global balance tokens and isolates per-account overrides", async (t) => {
+  const calls = [];
+  mockFetch(t, async (url, init) => {
+    const token = init.headers.get("authorization");
+    calls.push(token);
+    assert.equal(url.pathname, "/api/user/self");
+    return Response.json({ data: { quota: token === "account-token" ? 500000 : 1000000 } });
+  });
+  const { Provider02 } = await import("../autocompact.provider.js");
+  const options = { global: { balance: "newapi", balance_key: "global-token" }, providers: { billing: {
+    ...base, key: [{ key: "model-a", balance_key: "account-token" }, "model-b"],
+  } } };
+  const first = await plugin(client, options), second = await Provider02(client, options);
+  assert.deepEqual(await first.auth.usage(), windowFor(1));
+  assert.deepEqual(await second.auth.usage(), windowFor(2));
+  assert.deepEqual(calls, ["account-token", "global-token"]);
+  calls.length = 0;
+  assert.deepEqual(await providerUsage({ ...base, balance: "newapi", balance_key: [" token-a ", "token-a", "token-b"] }), windowFor(4));
+  assert.deepEqual(calls.sort(), ["token-a", "token-b"]);
+});
+
+test("NewAPI never substitutes model keys for missing balance_key", async (t) => {
+  let calls = 0;
+  mockFetch(t, () => { calls++; throw new Error("Model credentials must not reach site APIs"); });
+  for (const key of ["model-key", { key: "model-key" }, { id: "pool", keys: ["model-a", "model-b"] }]) {
+    const config = { ...base, balance: "newapi", key };
+    const hooks = await plugin(client, { providers: { billing: config } });
+    for (const result of [await providerUsage(config), await hooks.auth.usage()]) {
+      assert.deepEqual(result.windows, []);
+      assert.match(result.error, /balance_key/);
+      assert.doesNotMatch(result.error, /model-key|model-a|model-b/);
+    }
+  }
+  assert.equal(calls, 0);
+});
+
+test("NewAPI preserves site deployment paths and converts only finite account quota", async (t) => {
+  let body, expectedPath;
+  mockFetch(t, async (url, init) => {
+    assert.equal(url.pathname, expectedPath);
+    assert.equal(init.headers.get("authorization"), "system-token");
+    return Response.json(body);
+  });
+  for (const [baseURL, path] of [["https://billing.example/v1", "/api/user/self"], ["https://billing.example/", "/api/user/self"],
+    ["https://billing.example/proxy/v1/", "/proxy/api/user/self"], ["https://billing.example/proxy", "/proxy/api/user/self"]]) {
+    expectedPath = path;
+    for (const quota of [0, "0", 625000, "625000", -500000]) {
+      body = { success: true, data: { quota, used_quota: 0 } };
+      assert.deepEqual(await providerUsage({ ...base, baseURL, balance: "newapi", balance_key: "system-token" }), windowFor(Number(quota) / 500000));
+    }
+  }
+  for (body of [null, {}, { quota: 500000 }, { data: { used_quota: 500000 } }, { data: { remain_quota: 500000 } },
+    { error: "private-token", data: { quota: 500000 } }, { success: false, message: "private-token", data: { quota: 500000 } },
+    ...[null, "", " ", "NaN", "Infinity", true, {}, []].map((quota) => ({ data: { quota } }))]) {
+    const result = await providerUsage({ ...base, baseURL: "https://billing.example/proxy", balance: "newapi", balance_key: "system-token" });
+    assert.deepEqual(result.windows, []);
+    assert.match(result.error, /NewAPI/);
+    assert.doesNotMatch(JSON.stringify(result), /private-token|system-token/);
+  }
+});
+
+test("NewAPI HTTP, WAF and network errors yield partial balances without login or billing probes", async (t) => {
+  let mode, calls;
+  mockFetch(t, async (url, init) => {
+    calls++;
+    assert.equal(url.pathname, "/api/user/self");
+    if (init.headers.get("authorization") === "good-token") return Response.json({ data: { quota: 0 } });
+    if (mode === "http") return new Response("private-token", { status: 401 });
+    if (mode === "waf") return new Response("<!doctype html><html>private-token</html>");
+    throw new Error("private-token");
+  });
+  for (mode of ["http", "waf", "network"]) {
+    calls = 0;
+    assert.deepEqual(await providerUsage({ ...base, balance: "newapi", balance_key: ["good-token", "private-token"] }), {
+      windows: [{ name: "余额（部分）", balance: 0, aside: true }], error: "余额查询部分成功（1/2）",
+    });
+    assert.equal(calls, 2);
+    const result = await providerUsage({ ...base, balance: "newapi", balance_key: "private-token" });
+    assert.deepEqual(result.windows, []);
+    assert.doesNotMatch(JSON.stringify(result), /private-token|html/);
+  }
+});
+
+test("NewAPI token workers share the deadline and preserve completed balances", async (t) => {
+  const originalTimeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms) => { assert.equal(ms, 8000); return originalTimeout(20); });
+  const signals = new Set(), tokens = new Set();
+  let active = 0, maximum = 0;
+  mockFetch(t, async (url, init) => {
+    signals.add(init.signal);
+    const token = init.headers.get("authorization");
+    tokens.add(token);
+    if (token === "fast-token") return Response.json({ data: { quota: 500000 } });
+    active++; maximum = Math.max(maximum, active);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Deadline did not cancel request")), 2000);
+      init.signal.addEventListener("abort", () => { clearTimeout(timer); active--; reject(init.signal.reason); }, { once: true });
+    });
+  });
+  assert.deepEqual(await providerUsage({ ...base, balance: "newapi", balance_key: ["fast-token", ...Array.from({ length: 8 }, (_, i) => `stalled-${i}`)] }), {
+    windows: [{ name: "余额（部分）", balance: 1, aside: true }], error: "余额查询部分成功（1/9）",
+  });
+  assert.equal(signals.size, 1);
+  assert.equal(maximum, 4);
+  assert.equal(active, 0);
+  assert.equal(tokens.size, 5);
 });
 
  test("explicit OpenAI mode preserves the billing calculation", async (t) => {

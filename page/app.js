@@ -239,9 +239,10 @@
       case "balance": {
         const inheritedBalance = inherit;
         const choiceOf = (v) => v === true || v === "openai" ? "openai"
-          : v === false || v === "none" ? "none" : v === "sub2api" ? "sub2api" : undefined;
+          : v === false || v === "none" ? "none" : v === "sub2api" || v === "newapi" ? v : undefined;
         const display = (v) => choiceOf(v) === "openai" ? "OpenAI style"
-          : choiceOf(v) === "sub2api" ? "Sub2API style" : choiceOf(v) === "none" ? "不获取" : "无效配置";
+          : choiceOf(v) === "sub2api" ? "Sub2API style" : choiceOf(v) === "newapi" ? "NewAPI style"
+          : choiceOf(v) === "none" ? "不获取" : "无效配置";
         const current = value === undefined ? "" : choiceOf(value) ?? "__invalid_balance__";
         const balanceLabel = isInheritedScope(ctx) ? `继承（${display(inheritedBalance)}）` : `默认（${display(inheritedBalance)}）`;
         return h("select", { "aria-label": def.label, onchange: (e) => {
@@ -251,6 +252,7 @@
           h("option", { value: "", selected: current === "" }, balanceLabel),
           h("option", { value: "openai", selected: current === "openai" }, "OpenAI style"),
           h("option", { value: "sub2api", selected: current === "sub2api" }, "Sub2API style"),
+          h("option", { value: "newapi", selected: current === "newapi" }, "NewAPI style"),
           h("option", { value: "none", selected: current === "none" }, "不获取"),
           current === "__invalid_balance__" ? h("option", { value: "__invalid_balance__", selected: true }, `无效配置（${String(value)}）`) : null);
       }
@@ -818,7 +820,7 @@
     out.push({ title: "连接", fields: [
       { type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" },
       { type: "keyConfig", path: ["key"], label: "API key / 账号池", wide: true, hint: "每项注册为独立 Magpie 账号。可填写账号 ID、显示名称、cred（签到凭据）和 balance_key；账号池可添加多把密钥并分别绑定凭据。" },
-      { type: "urls", path: ["balance_key"], label: "余额查询密钥", wide: true, secret: true, addLabel: "添加余额查询密钥", hint: "可选；不填时使用 API key。账号或池内密钥的 balance_key 优先于此配置。" },
+      { type: "urls", path: ["balance_key"], label: "余额查询密钥", wide: true, secret: true, addLabel: "添加余额查询密钥", hint: "账号可用 balance_key 覆盖此配置；配置级余额密钥优先于池内逐密钥凭据。OpenAI / Sub2API 不填时使用 API key；NewAPI 必须在 balance_key 填写系统访问令牌，不使用模型 key，未填则不查询。需要时在固定请求头 headers.New-Api-User 设置用户 ID。" },
       { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "不要放 Authorization，认证使用密钥。" },
       B(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
       B(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),

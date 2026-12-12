@@ -60,8 +60,8 @@
   }
 
   const BOOLEANS = ["http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket"];
-  const BALANCE_STYLES = ["openai", "sub2api", "none"];
-  const BALANCE_ERROR = "必须是 openai、sub2api、none 或布尔值";
+  const BALANCE_STYLES = ["openai", "sub2api", "newapi", "none"];
+  const BALANCE_ERROR = "必须是 openai、sub2api、newapi、none 或布尔值";
   const TEXTS = ["stateDir", "name", "icon"];
 
   function stringListError(value) {

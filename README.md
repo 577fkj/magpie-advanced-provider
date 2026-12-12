@@ -114,12 +114,12 @@ magpie models
 - `baseURL`：API 根地址，支持字符串或非空字符串数组；数组用于同供应商多地址 fallback。
 - `key`：API key 账号配置。接受单个字符串、单个 `{ "id": "account", "name": "Account", "key": "…", "cred": "…" }`，或数组；数组中的每项注册为独立 Magpie 账号。池项格式为 `{ "id": "keypool1", "name": "KeyPool 1", "keys": ["…", { "key": "…", "cred": "…" }] }`，池整体注册为一个账号，池内密钥按顺序 fallback，余额汇总池内密钥。`id` 是稳定 key/pool 标识，`name` 是账号显示名，`cred` 与对应 key 绑定。省略 `models` 时，各 key/pool 分别请求 `/models` 并只注册其可用模型。
 - `apiKey`：`key` 的兼容别名；同时填写时内容必须一致。推荐迁移为 `key`，不再支持独立 `keyPools` 或模型级 `keyPools`。
-- `balance_key`：可选，余额查询专用密钥，支持字符串或字符串数组；配置后优先于 `key` 使用，不影响推理认证。未配置时余额查询沿用 `key`。也可在 `key` 对象或池内密钥对象中与 `cred` 并列设置 `balance_key`，仅替换该 key 的余额查询凭据。
+- `balance_key`：余额查询专用凭据，支持字符串或字符串数组；配置后优先于 `key` 使用，不影响推理认证。OpenAI / Sub2API style 未配置时沿用 `key`；NewAPI style 必须填写系统访问令牌，缺失时不查询，不回退模型 key。也可在 `key` 账号对象中与 `cred` 并列设置 `balance_key`，覆盖供应商级配置；池内逐密钥对象也可绑定 `balance_key`，但配置级余额密钥优先于池内逐密钥凭据。
 - `http1Only`：设为 `true` 时强制该供应商的上游请求使用 HTTP/1.1，包括模型发现、推理、原生压缩和搜索；默认 `false`，沿用运行时的协议选择。跨供应商摘要遵循目标供应商自己的配置；此项不改变 `protocol` 指定的接口类型，也不影响公共模型目录请求。
 - `rejectUnauthorized`：设为 `false` 时跳过 HTTPS 证书校验；默认 `true` 验证证书。仅用于自签名证书的开发环境，生产环境应始终验证证书。
 - `icon`：可选的非空供应商图标 URL 或路径，用于 Magpie 界面显示。省略时从 `baseURL` 的站点根目录（不含 `/v1` 等 API 路径；数组取首个地址）获取 `/favicon.ico`，若不是图片则读取首页声明的图标（如 `/logo.svg`）。只缓存验证为图片的成功结果，失败可在重新加载时重试；公开图标探测不携带 API 密钥或自定义请求头。图标最终由 Magpie 客户端加载，客户端也须能访问该 URL。
 - `enableWebSocket`：设为 `true` 时向 Magpie 注册 WebSocket 传输支持；默认 `false`，仅支持 Responses 协议。实际传输协议由 Magpie 客户端和上游协商；启用此项不影响现有的 HTTP/SSE 传输。
-- `balance`：余额获取方式，`"openai"`（OpenAI style，默认）、`"sub2api"`（Sub2API style）或 `"none"`（不获取）；通过 Magpie 原生 `auth.usage` 在侧栏显示余额。兼容旧配置：`true` 等同 `"openai"`，`false` 等同 `"none"`。仅用于展示，不参与路由或推理决策，详见下方“余额显示”。
+- `balance`：余额获取方式，`"openai"`（OpenAI style，默认）、`"sub2api"`（Sub2API style）、`"newapi"`（NewAPI style）或 `"none"`（不获取）；通过 Magpie 原生 `auth.usage` 在侧栏显示余额。兼容旧配置：`true` 等同 `"openai"`，`false` 等同 `"none"`。仅用于展示，不参与路由或推理决策，详见下方“余额显示”。
 - `checkin`：可选，省略或 `false` 禁用；注册 Magpie 原生 `auth.checkin`，支持内置预设、上传 JavaScript 模块和配置内代码；签到凭据填写在每个 API key 配置的 `cred` 字段，每个账户独立注册签到，详见下方“供应商签到：内置预设与自定义”。
 - `enableAlphaSearch`：设为 `true` 时启用 Codex 原生的 `/alpha/search` 端点；默认 `false`，仅支持 Responses 协议。上游须实现原生接口。
 - `enableSearch`：设为 `true` 时启用联网搜索支持；默认 `false`，支持 Responses 和 Anthropic Messages 协议。对于 Responses，与 `enableAlphaSearch` 效果相同；对于 Anthropic，声明搜索能力，实际搜索通过工具调用实现。
@@ -137,23 +137,26 @@ magpie models
 
 ### 余额显示
 
-通过 Magpie 的原生 `auth.usage` 查询余额，每个 API key 账号单独显示为侧栏的“余额”窗口（`aside: true`）；池账号汇总池内密钥。图形化配置“能力”中的“余额获取方式”可选择以下三种方式，也支持全局设置和模板继承：
+通过 Magpie 的原生 `auth.usage` 查询余额，每个 API key 账号单独显示为侧栏的“余额”窗口（`aside: true`）；池账号汇总池内余额查询凭据的结果。图形化配置“能力”中的“余额显示”可选择以下方式，也支持全局设置和模板继承：
 
 | `balance` | UI 选项 | 行为 |
 | --- | --- | --- |
 | `"openai"` | OpenAI style | 默认方式，查询 OpenAI 兼容 billing 接口 |
 | `"sub2api"` | Sub2API style | 查询 API 根地址下的 `GET usage`（通常为 `/v1/usage`），读取 `remaining`，不做分币换算 |
+| `"newapi"` | NewAPI style | 使用 `balance_key` 中的系统访问令牌，只读站点 `GET /api/user/self`，余额为 `data.quota / 500000`（美元） |
 | `"none"` | 不获取 | 不注册 `auth.usage`，不发送余额查询请求 |
 
-省略时仍使用 `"openai"`；兼容旧的 `true` / `false`，分别等同 `"openai"` / `"none"`。两种查询方式不互相探测或回退，请按站点实际接口选择。
+省略时仍使用 `"openai"`；兼容旧的 `true` / `false`，分别等同 `"openai"` / `"none"`。各查询方式不互相探测或回退，请按站点实际接口选择。
 
 **OpenAI style** 查询常见 One API / New API 类中转站的 `/v1/dashboard/billing/subscription` 与 `/v1/dashboard/billing/usage` 兼容接口，并兼容站点根路径 `/dashboard/billing/...`（其他 API 子路径相对于 `baseURL` 解析）。余额按 `hard_limit_usd - total_usage / 100` 计算；usage 查询覆盖自 1970-01-01 起的累计用量，不适用于仅提供月度限额或限制查询日期范围的接口。余额单位与范围由上游兼容 billing 接口决定，可能是账户余额或密钥限额；即使字段名包含 `usd`，也不保证实际美元，因此窗口不固定标注币种。上游必须提供这些兼容接口；并非所有支持推理的服务都支持余额查询。部分上游会将无限额度映射为固定大数，且接口不提供无限额度标记，本插件按接口报告值显示，不将其解释为真实钱包金额。
 
 **Sub2API style** 使用推理 API key 的 Bearer 认证，不需要网页 access/refresh token。仅查询首个 API 根地址下的 `usage`，保留部署路径前缀（例如 `https://site.example/proxy/v1` → `/proxy/v1/usage`），不探测站点根路径。`remaining` 可能是钱包余额、密钥剩余额度或订阅剩余额度；不会把 `usage` 中的已用金额当成余额。缺少有限数值、返回错误或 `isValid: false` 时视为查询失败；订阅的负数无限额度标记不会当成余额显示。
 
-余额查询使用配置中的**首个 `baseURL`**，每个 key 账号单独查询；池账号分别查询池内规范化、去重后的密钥并求和，不尝试备用地址，也不读取或修改推理的 fallback 队列。最多同时查询 4 个密钥，所有查询共享 8 秒超时。池内全部查询成功时显示完整余额，部分成功时标记部分余额；全部失败时不提供余额窗口。它只用于显示，不影响推理或路由，也不会向界面暴露密钥等凭据。
+**NewAPI style** 仅使用显式配置的 `balance_key` 系统访问令牌，不使用模型 API key，缺失令牌时不查询。令牌原样放入 `Authorization`，不自动添加 `Bearer`；站点需要用户 ID 时，可在 `headers` 中设置 `"New-Api-User": "用户 ID"`。只读站点 `GET /api/user/self`：去掉 `baseURL` 末尾的 `/v1`，保留部署路径前缀，例如 `https://site.example/proxy/v1` → `https://site.example/proxy/api/user/self`。余额固定按 `data.quota / 500000` 换算为美元，不探测其他换算比例，不执行登录、签到或消耗额度的回退请求。
 
-池内余额按**不同密钥**计算，不代表不同钱包：若池中多个密钥查询到同一个钱包，余额会重复累加。请确保池内密钥额度可以相加且使用相同单位。
+余额查询使用配置中的**首个 `baseURL`**，每个 key 账号单独查询；池账号分别查询规范化、去重后的余额查询凭据并求和，NewAPI 有多少显式系统访问令牌就查询多少，不为未配置令牌的模型 key 发起请求。不尝试备用地址，也不读取或修改推理的 fallback 队列。最多同时查询 4 个凭据，所有查询共享 8 秒超时。池内全部查询成功时显示完整余额，部分成功时标记部分余额；全部失败时不提供余额窗口。它只用于显示，不影响推理或路由，也不会向界面暴露密钥等凭据。
+
+池内余额按**不同余额查询凭据**计算，不代表不同钱包：即使已去重密钥或系统访问令牌，多个不同凭据仍可能指向同一钱包，余额会重复累加。请确保池内额度可以相加且使用相同单位。
 
 ### 供应商签到：内置预设与自定义
 
