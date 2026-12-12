@@ -57,7 +57,7 @@
           // "keys": ["primary", "keypool1"], // 仅在指定 key/pool 账号显示；省略表示所有账号可用。
           "name": "代码模型", // 模型显示名称。
           "tool_call": true, // 声明模型支持工具调用，默认 true。
-          "reasoning": true, // 声明推理能力，不等同于强制设置 reasoning effort。
+          "reasoning": true, // 声明模型支持推理能力。
           "temperature": true, // 声明是否接受 temperature 参数。
           "attachment": false, // 按上游实际能力修改。
           "modalities": { "input": ["text"], "output": ["text"] },
@@ -66,7 +66,7 @@
           // "options": {},
           // "headers": {},
           // "variants": {},
-          // 以下限额仅演示模型声明，不代表任意上游的实际限制，请据实修改。
+          // 以下限额仅为示例，请按上游实际限制修改。
           "limit": { "context": 128000, "output": 16384 }
         }
       },
@@ -105,13 +105,13 @@
       // 压缩顺序固定：trigger > /responses/compact > summary > pack。
       // false 禁用最后一级 pack；所有启用阶段均失败时返回 422 / compaction_failed。
       // pack 只合并相邻明文，不跨加密或不透明项；这些项原样保留，支持的媒体以原生块保留。
-      // summary 和 pack 均复用历史压缩前缀；pack 不保证减少 token，无法满足消息上限时失败。
+      // summary 和 pack 均复用历史压缩前缀；pack 可能减少不了 token，无法满足消息上限时失败。
       "enablePack": true, // 可省略，默认 true。
 
       // 可选的 Codex 原生 POST /alpha/search，默认 false，仅支持 Responses。
       // true 时插件向 Magpie 注册供应商能力 searches: true；不要另填 searches。
       // 上游须实现原生接口。Magpie 0.1.4899 的实测仍不把 alpha 搜索转给插件，
-      // 详见 README 的宿主限制；仅打开此项不代表端到端搜索已经可用。
+      // 详见 README 的宿主限制。
       "enableAlphaSearch": false,
 
       // 可选的通用搜索支持，默认 false，支持 Responses 和 Anthropic Messages。
@@ -127,7 +127,7 @@
       // Magpie 原生余额获取方式："openai"（默认）/ "sub2api" / "newapi" / "none"（不获取，不注册 auth.usage）。
       // 兼容旧布尔配置：true = "openai"，false = "none"；支持全局、模板及供应商覆盖。
       // OpenAI style：查询 /v1/dashboard/billing/subscription 与 usage，兼容根路径 /dashboard/billing/...。
-      // 余额 = hard_limit_usd - total_usage / 100；单位与范围由上游决定，不保证实际美元。
+      // 余额 = hard_limit_usd - total_usage / 100；单位与范围由上游决定。
       // Sub2API style：查询 API 根地址下的 GET usage（通常 /v1/usage），使用 API key Bearer 认证，读取 remaining，不除以 100。
       // Sub2API 不探测根路径或 billing；缺失/无效余额和订阅无限额度标记不显示数值。
       // NewAPI style：只读 GET /api/user/self，余额固定为 data.quota / 500000 美元，不探测其他换算比例。

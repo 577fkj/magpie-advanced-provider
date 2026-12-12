@@ -10,6 +10,14 @@ This is a native Magpie Provider plugin for multi-provider configuration and tra
 
 Requests pass through the provider auth loader, which checks the configured API origin/path and adds configured credentials before dispatching to `lib/session-transport.js`. The transport handles protocol-specific inference, streaming, durable session IDs, fallback routing, and compaction. Compaction planning is protocol-independent and conservative: it avoids unsafe history cuts, opaque/encrypted content, and broken tool-call/result pairs. Responses compaction tries native methods, then summary, then pack; Chat and Anthropic use summary then pack. Session state is scoped to provider/upstream identity and committed only after terminal successful responses.
 
+## Design Principles
+
+- Prefer direct statements over defensive wording. Document actual behavior, required inputs, and real limits; do not hedge with "does not mean", "not guaranteed", "may not", or similar disclaimers.
+- Assume internal callers pass valid, already-normalized data. Validate only at real boundaries: user configuration, host input, upstream HTTP responses, and durable state read from disk.
+- Reject redundant checks. Each invariant has one validation owner; later layers consume the normalized result instead of re-checking the same condition.
+- Reject redundant tests. Test observable behavior and distinct failure modes; do not duplicate coverage from another layer, or assert source text, wiring, or implementation details.
+- Use hashing only for stable identity, fixed-length keys, or state isolation. Do not hash values just to compare them, re-validate them, or add another indirection when the raw value is available.
+
 ## Key Directories
 
 - `lib/`: provider configuration/registration, protocol transports, compaction, upstream fallback, balance/check-in hooks, and durable state.

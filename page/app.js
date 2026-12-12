@@ -908,7 +908,7 @@
   // ---------- JSON 源码 ----------
   const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
   const escapeHtml = (text) => text.replace(/[&<>]/g, (c) => ESC[c]);
-  // 轻量 JSON 高亮：键、字符串、数字、布尔/null、标点。输入未必合法，所以按词法切分而不解析。
+  // 轻量 JSON 高亮：键、字符串、数字、布尔/null、标点，按词法切分而不解析。
   function highlight(text) {
     const re = /("(?:\\.|[^"\\\n])*"?)(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b|([{}[\],:])/g;
     let out = "", last = 0, m;
