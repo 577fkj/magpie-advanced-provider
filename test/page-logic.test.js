@@ -70,21 +70,40 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
   }
 });
 
- test("balance_key 在页面和服务端校验中接受字符串列表并拒绝空值", async () => {
-  for (const balance_key of ["balance", ["balance-a", "balance-b"]]) {
-    const options = wrap({ ...base, balance_key });
-    assert.deepEqual(L.validateAll(options), []);
-    assert.equal(await serverAccepts(options), true);
+test("balance_key 仅在账号和池绑定中接受令牌或 JSON 对象字符串", async () => {
+  const placements = [
+    (balance_key) => wrap({ ...base, key: { key: "api", balance_key } }),
+    (balance_key) => wrap({ ...base, apiKey: { key: "api", balance_key }, key: undefined }),
+    (balance_key) => wrap({ ...base, key: { keys: ["api"], balance_key } }),
+    (balance_key) => wrap({ ...base, key: { keys: [{ key: "api", balance_key }] } }),
+    (balance_key) => wrap({ baseURL: base.baseURL }, { global: { key: { key: "api", balance_key } } }),
+    (balance_key) => wrap({ baseURL: base.baseURL, templates: ["t"] }, { templates: { t: { key: { keys: [{ key: "api", balance_key }] } } } }),
+  ];
+  const valid = ["balance", "  legacy  ", JSON.stringify({ key: "token" }),
+    JSON.stringify({ key: "token", user_id: 42 }), JSON.stringify({ key: "token", user_id: " 0042 ", metadata: { keep: true } }),
+    JSON.stringify({ key: "token", user_id: "9007199254740991" })];
+  const invalid = ["", "  ", 1, {}, [], ["valid"], { key: "token" }, "{broken", " {} ",
+    JSON.stringify({ key: " " }), JSON.stringify({ key: 1 }),
+    ...[0, -1, 1.5, 9007199254740992, "0", "000", "-1", "1.5", "1e2", "", " ", "9007199254740992", null, true, {}, []].map((user_id) => JSON.stringify({ key: "token", user_id }))];
+  for (const place of placements) for (const [values, accepted] of [[valid, true], [invalid, false]]) for (const balance_key of values) {
+    const options = place(balance_key);
+    assert.equal(L.validateAll(options).length === 0, accepted, JSON.stringify(options));
+    assert.equal(await serverAccepts(options), accepted, JSON.stringify(options));
   }
-  for (const balance_key of ["", "  ", 1, {}, []]) {
-    const options = wrap({ ...base, balance_key });
-    assert.ok(L.validateAll(options).some((error) => error.field === "balance_key"));
+});
+
+test("配置级 balance_key 拒绝并提示迁移到账号对象，包括未引用模板", async () => {
+  for (const options of [
+    wrap({ ...base, balance_key: "old" }),
+    wrap({ ...base, enabled: false, balance_key: "old" }),
+    wrap({ ...base }, { global: { balance_key: "old" } }),
+    wrap({ ...base }, { templates: { unused: { balance_key: "old" } } }),
+  ]) {
+    assert.ok(L.validateAll(options).some((error) => error.field === "balance_key" && /迁移.*账号对象/.test(error.message)));
     assert.equal(await serverAccepts(options), false);
   }
-  const invalidBinding = wrap({ ...base, key: { key: "api", balance_key: " " } });
-  assert.ok(L.validateAll(invalidBinding).some((error) => error.field === "key"));
-  assert.equal(await serverAccepts(invalidBinding), false);
 });
+
 test("余额样式在供应商、全局与模板中的页面校验和服务端一致", async () => {
   const placements = [
     (balance) => wrap({ ...base, balance }),
@@ -313,7 +332,7 @@ test("全局和模板显示完整公共配置并正确呈现继承值", async ()
     templates: { t: { maxMessages: 40 } },
   }));
   const checkFields = () => {
-    for (const label of ["启用", "显示名称", "上游协议", "图标 URL / 路径", "Base URL", "API key / 账号池", "余额查询密钥", "模型列表", "消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
+    for (const label of ["启用", "显示名称", "上游协议", "图标 URL / 路径", "Base URL", "API key / 账号池", "模型列表", "消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
       assert.ok(page.field(label), `${label} 字段应出现在完整表单中`);
     }
   };
@@ -346,8 +365,6 @@ test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并�
   assert.equal(selected(select()).value, "", "供应商使用继承项而不是写入模板值");
   assert.equal(selected(select()).textContent, "继承（Sub2API style）", "供应商继承模板值");
   assert.deepEqual(select().children.slice(1).map((option) => option.textContent), ["OpenAI style", "Sub2API style", "NewAPI style", "不获取"]);
-  assert.match(page.field("余额查询密钥").textContent, /NewAPI 必须在 balance_key 填写系统访问令牌，不使用模型 key，未填则不查询/);
-  assert.match(page.field("余额查询密钥").textContent, /headers.New-Api-User 设置用户 ID/);
 
   select().fire("change", "newapi");
   await page.roots.save.fire("click");
@@ -594,25 +611,126 @@ test("表单添加删除账号和池密钥，空密钥阻止保存", async () =>
   assert.deepEqual(page.saved().providers.main.key, [{ keys: ["pool-two"] }, "last"]);
 });
 
-test("账号继承复制与重置隔离全局、模板和供应商，余额密钥支持多项", async () => {
-  const page = await loadPage(wrap({ baseURL: base.baseURL, templates: ["t"] }, { global: { key: { key: "global", cred: "global-cred" } }, templates: { t: {} } }));
+test("账号继承复制与重置连同余额字符串隔离全局、模板和供应商", async () => {
+  const globalKey = { key: "global", cred: "global-cred", balance_key: JSON.stringify({ key: "global-balance", user_id: 42, extra: "keep" }) };
+  const page = await loadPage(wrap({ baseURL: base.baseURL, templates: ["t"] }, { global: { key: globalKey }, templates: { t: {} } }));
   for (const name of ["t", "main"]) {
     page.nav(name).fire("click");
+    assert.equal(page.field("余额查询密钥"), undefined);
     assert.equal(page.byLabel("账号 1 API key"), undefined);
     clickButton(page, "复制继承的账号配置");
     page.byLabel("账号 1 API key").fire("input", `${name}-key`);
-    page.byLabel("余额查询密钥").fire("input", `${name}-balance`);
-    clickButton(page, "添加余额查询密钥");
-    page.byLabel("余额查询密钥 2").fire("input", `${name}-balance-2`);
+    page.byLabel("账号 1 balance_key").fire("input", `${name}-balance`);
     await page.roots.save.fire("click");
     const layer = name === "t" ? page.saved().templates.t : page.saved().providers.main;
-    assert.deepEqual(layer.key, { key: `${name}-key`, cred: "global-cred" });
-    assert.deepEqual(layer.balance_key, [`${name}-balance`, `${name}-balance-2`]);
+    assert.deepEqual(layer.key, { key: `${name}-key`, cred: "global-cred", balance_key: JSON.stringify({ key: `${name}-balance`, user_id: 42, extra: "keep" }) });
+    assert.equal(Object.hasOwn(layer, "balance_key"), false);
     page.field("API key / 账号池").children[0].children.find((el) => el.tag === "button").fire("click");
     await page.roots.save.fire("click");
-    const reset = name === "t" ? page.saved().templates.t : page.saved().providers.main;
-    assert.equal(Object.hasOwn(reset, "key"), false);
-    assert.equal(page.saved().global.key.key, "global");
+    assert.equal(Object.hasOwn(name === "t" ? page.saved().templates.t : page.saved().providers.main, "key"), false);
+    assert.deepEqual(page.saved().global.key, globalKey);
+  }
+});
+
+test("余额字符串未编辑逐字保存，编辑 JSON 令牌与 ID 保留元数据", async () => {
+  for (const balance_key of [" legacy ", ' { "key": "token", "user_id": 42, "metadata": { "note": "keep" } } ' ]) {
+    const page = await loadPage(wrap({ ...base, key: { key: "api", cred: "checkin", balance_key } }));
+    assert.equal(page.byLabel("账号 1 balance_key").attrs.type, "password");
+    await page.roots.save.fire("click");
+    assert.equal(page.saved().providers.main.key.balance_key, balance_key);
+    page.byLabel("账号 1 balance_key").fire("input", "edited");
+    await page.roots.save.fire("click");
+    const saved = page.saved().providers.main.key;
+    assert.equal(saved.cred, "checkin");
+    assert.equal(saved.balance_key, balance_key.trimStart().startsWith("{") ? JSON.stringify({ key: "edited", user_id: 42, metadata: { note: "keep" } }) : "edited");
+  }
+});
+
+test("账号和池绑定各只有一个余额字符串，格式切换和清除不串改其他绑定", async () => {
+  const first = { key: "api-one", cred: "first-cred", balance_key: JSON.stringify({ key: "one", user_id: 1, metadata: { keep: true } }) };
+  const binding = { key: "api-three", extra: "binding", balance_key: JSON.stringify({ key: "three", user_id: "3", note: "keep" }) };
+  const pool = { id: "pool", balance_key: "pool", keys: ["api-two", binding] };
+  const page = await loadPage(wrap({ ...base, key: [first, pool] }));
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.key, [first, pool]);
+  page.byLabel("账号 1 balance_key 用户 ID").fire("input", "");
+  page.byLabel("账号 2 balance_key").fire("input", "pool-edited");
+  page.byLabel("账号 2 池密钥 1 balance_key").fire("input", "two");
+  page.byLabel("账号 2 池密钥 1 balance_key 格式").fire("change", "newapi");
+  assert.equal(page.byLabel("账号 2 池密钥 1 balance_key").value, "two");
+  page.byLabel("账号 2 池密钥 1 balance_key 用户 ID").fire("input", "002");
+  page.byLabel("账号 2 池密钥 2 balance_key 用户 ID").fire("input", "4");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.key, [
+    { ...first, balance_key: JSON.stringify({ key: "one", metadata: { keep: true } }) },
+    { ...pool, balance_key: "pool-edited", keys: [
+      { key: "api-two", balance_key: JSON.stringify({ key: "two", user_id: "002" }) },
+      { ...binding, balance_key: JSON.stringify({ key: "three", user_id: "4", note: "keep" }) },
+    ] },
+  ]);
+  clickButton(page, "清除 账号 2 balance_key（使用默认余额凭据）");
+  page.byLabel("账号 2 池密钥 1 balance_key 格式").fire("change", "token");
+  await page.roots.save.fire("click");
+  assert.equal(Object.hasOwn(page.saved().providers.main.key[1], "balance_key"), false);
+  assert.equal(page.saved().providers.main.key[1].keys[0].balance_key, "two");
+  assert.equal(page.byLabel("账号 1 balance_key 2"), undefined);
+});
+
+test("apiKey 账号余额 ID 编辑保存为嵌套 JSON 字符串，其他账号和 cred 保持隔离", async () => {
+  const original = [{ key: "model-a", cred: "checkin-a", balance_key: JSON.stringify({ key: "system-a", user_id: 42, extra: { keep: true } }) },
+    { key: "model-b", cred: "checkin-b", balance_key: "system-b" }];
+  const page = await loadPage(wrap({ baseURL: base.baseURL, balance: "newapi", apiKey: original }));
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.apiKey, original);
+  page.byLabel("账号 1 balance_key 用户 ID").fire("input", "399733");
+  await page.roots.save.fire("click");
+  const saved = page.saved().providers.main;
+  assert.equal(Object.hasOwn(saved, "apiKey"), false);
+  assert.equal(Object.hasOwn(saved, "balance_key"), false);
+  assert.deepEqual(saved.key, [{ ...original[0], balance_key: JSON.stringify({ key: "system-a", user_id: "399733", extra: { keep: true } }) }, original[1]]);
+  const reopened = await loadPage(page.saved());
+  assert.equal(reopened.byLabel("账号 1 balance_key 用户 ID").value, "399733");
+  await reopened.roots.save.fire("click");
+  assert.deepEqual(reopened.saved().providers.main, saved);
+});
+
+test("无效余额 JSON 和用户 ID 可编辑且阻止保存，修正后保存字符串", async () => {
+  for (const balance_key of ["{broken", JSON.stringify({ key: "token", user_id: "1e2" }), { key: "legacy-object" }, ["legacy-array"]]) {
+    const page = await loadPage(wrap({ ...base, key: { key: "api", balance_key } }));
+    await page.roots.save.fire("click");
+    assert.equal(page.saved(), undefined);
+    assert.match(page.roots.status.textContent, /无法保存/);
+    if (typeof balance_key === "string" && balance_key !== "{broken") {
+      assert.equal(page.byLabel("账号 1 balance_key 用户 ID").value, "1e2");
+      page.byLabel("账号 1 balance_key 用户 ID").fire("input", "007");
+    } else {
+      assert.equal(page.byLabel("账号 1 balance_key").value, typeof balance_key === "string" ? balance_key : JSON.stringify(balance_key));
+      page.byLabel("账号 1 balance_key").fire("input", JSON.stringify({ key: "token", user_id: "007" }));
+    }
+    await page.roots.save.fire("click");
+    assert.equal(page.saved().providers.main.key.balance_key, JSON.stringify({ key: "token", user_id: "007" }));
+  }
+});
+
+test("旧配置级余额字段无表单入口，导入后提示账号迁移且不能保存", async () => {
+  for (const options of [
+    wrap({ ...base, balance_key: "old" }),
+    wrap({ ...base }, { global: { balance_key: "old" } }),
+    wrap({ ...base, templates: ["t"] }, { templates: { t: { balance_key: "old" } } }),
+  ]) {
+    const page = await loadPage(options);
+    for (const name of ["全局设置", ...(options.templates ? ["t"] : []), "main"]) {
+      page.nav(name).fire("click");
+      assert.equal(page.field("余额查询密钥"), undefined);
+      assert.equal(page.all().some((el) => el.tag === "button" && /复制继承的余额|添加余额查询密钥/.test(el.textContent)), false);
+    }
+    await page.roots.save.fire("click");
+    assert.equal(page.saved(), undefined);
+    assert.match(page.roots.status.textContent, /balance_key.*迁移.*账号对象/);
+    page.nav("JSON 源码").fire("click");
+    page.byLabel("JSON 源码").fire("input", JSON.stringify(wrap({ ...base, key: { key: "api", balance_key: "migrated" } })));
+    await page.roots.save.fire("click");
+    assert.deepEqual(page.saved().providers.main.key, { key: "api", balance_key: "migrated" });
   }
 });
 
@@ -691,6 +809,16 @@ test("错误按作用域归属", () => {
 test("mergeConfig 与服务端合并语义一致：对象递归、数组整项替换", () => {
   const merged = L.mergeConfig({ a: { x: 1, y: [1] }, b: 1 }, { a: { y: [2, 3], z: 2 }, b: { c: 1 } });
   assert.deepEqual(merged, { a: { x: 1, y: [2, 3], z: 2 }, b: { c: 1 } });
+});
+
+test("嵌套 balance_key 字符串覆盖不会合并其他令牌的用户 ID", () => {
+  const options = wrap({ baseURL: base.baseURL, templates: ["t"], key: { key: "api", balance_key: JSON.stringify({ key: "own" }) } }, {
+    global: { key: { key: "global-api", balance_key: JSON.stringify({ key: "global", user_id: 42 }) } },
+    templates: { t: { key: { balance_key: JSON.stringify({ key: "template", user_id: "7" }) } } },
+  });
+  assert.equal(L.mergedFor(options, options.providers.main).key.balance_key, JSON.stringify({ key: "own" }));
+  assert.equal(configurations(options)[0].accountBalanceKey, JSON.stringify({ key: "own" }));
+  assert.equal(L.mergedFor(options, { templates: ["t"] }).key.balance_key, JSON.stringify({ key: "template", user_id: "7" }));
 });
 
 test("setPath 删除字段并清理空父对象，getPath 读取嵌套值", () => {

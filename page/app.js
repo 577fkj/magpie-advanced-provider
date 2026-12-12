@@ -272,7 +272,7 @@
 
   const simple = (ctx, def) => field(ctx, def, control(ctx, def));
 
-  // 字符串列表（baseURL / balance_key / models 数组）。
+  // 字符串列表（baseURL / models 数组）。
   function listEditor(ctx, def, { write, read }) {
     const wrap = h("div", { class: "list" });
     const rows = () => read();
@@ -326,6 +326,40 @@
       oninput: (e) => { write(e.target.value); touch(); } });
     return h("label", { class: "inline grow" }, label, h("div", { class: "row" }, input,
       h("button", { type: "button", class: "icon", title: `显示/隐藏${label}`, "aria-label": `显示/隐藏${label}`, onclick() { input.type = input.type === "text" ? "password" : "text"; } }, "👁")));
+  }
+
+  // balance_key 与 cred 一样存储字符串；只有编辑时才重写 JSON，保留原文和附加元数据。
+  function balanceKeyEditor(read, write, label) {
+    const wrap = h("div", { class: "stack" });
+    const parsed = () => {
+      const value = read();
+      if (typeof value !== "string" || !value.trimStart().startsWith("{")) return undefined;
+      try { const entry = JSON.parse(value); return isObj(entry) ? entry : undefined; } catch { return undefined; }
+    };
+    const update = (part, value) => {
+      const entry = { ...parsed() };
+      if (part === "user_id" && value === "") delete entry.user_id;
+      else entry[part] = value;
+      write(JSON.stringify(entry));
+    };
+    const render = () => {
+      const entry = parsed(), value = read();
+      const mode = h("select", { "aria-label": `${label} 格式`, onchange(e) {
+        const current = read(), object = parsed();
+        if (e.target.value === "newapi") write(JSON.stringify(object ?? { key: typeof current === "string" ? current : "" }));
+        else write(typeof object?.key === "string" ? object.key : typeof current === "string" ? current : "");
+        render(); touch();
+      } }, h("option", { value: "token", selected: !entry }, "令牌 / 原始字符串"), h("option", { value: "newapi", selected: !!entry }, "NewAPI（JSON 字符串）"));
+      fill(wrap, mode, entry ? h("div", { class: "model-grid" },
+        secretInput(label, typeof entry.key === "string" ? entry.key : JSON.stringify(entry.key), (next) => update("key", next)),
+        h("label", { class: "inline" }, `${label} 用户 ID`, h("input", { type: "text", inputmode: "numeric", pattern: "[0-9]*", value: entry.user_id ?? "", placeholder: "可选，正整数", "aria-label": `${label} 用户 ID`, autocomplete: "off", spellcheck: "false",
+          oninput(e) { update("user_id", e.target.value); touch(); } })))
+        : secretInput(label, typeof value === "string" || value === undefined ? value : JSON.stringify(value), write),
+        h("p", { class: "hint" }, "仅绑定当前账号或池密钥。账号池的 balance_key 优先于池内绑定；未配置时 OpenAI / Sub2API 使用 API key，NewAPI 不查询余额。NewAPI 请填写系统访问令牌，不使用模型 key；可选用户 ID 保存为 JSON 字符串。JSON 原文可在 JSON 源码中编辑。"),
+        h("button", { type: "button", class: "link", onclick() { write(undefined); render(); touch(); } }, `清除 ${label}（使用默认余额凭据）`));
+    };
+    render();
+    return wrap;
   }
 
   // 任意嵌套选项按实际类型编辑；对象键与数组位置不解析为路径，保留自定义字段。
@@ -430,7 +464,7 @@
               if (isObj(current())) put("key", value);
               else set("keys", get().keys.map((item, i) => i === keyIndex ? value : item));
             }), credential(() => current()?.cred, (value) => put("cred", value), `${keyLabel} cred`),
-            secretInput(`${keyLabel} balance_key`, binding?.balance_key, (value) => put("balance_key", value || undefined)),
+            balanceKeyEditor(() => current()?.balance_key, (value) => put("balance_key", value), `${keyLabel} balance_key`),
             h("button", { type: "button", class: "link", onclick() { set("keys", get().keys.filter((_, i) => i !== keyIndex)); renderKeys(); touch(); } }, `移除 ${keyLabel}`));
           }), h("button", { type: "button", class: "ghost", onclick() { set("keys", [...get().keys, ""]); renderKeys(); touch(); } }, `添加 ${label} 池密钥`));
           if (pool) renderKeys();
@@ -439,7 +473,7 @@
             h("div", { class: "model-grid" }, metadata("id", "账号 ID（可选）"), metadata("name", "显示名称（可选）")),
             pool ? keys : secretInput(`${label} API key`, isObj(entry) ? entry.key : entry, (value) => { if (isObj(get())) set("key", value); else update(index, value); }),
             credential(() => get()?.cred, (value) => set("cred", value), `${label} cred`),
-            secretInput(`${label} balance_key`, entry?.balance_key, (value) => set("balance_key", value || undefined)));
+            balanceKeyEditor(() => get()?.balance_key, (value) => set("balance_key", value), `${label} balance_key`));
         }), h("div", { class: "model-toolbar" },
           inherited !== undefined && read() === undefined ? h("button", { type: "button", class: "secondary small", onclick() { write(clone(inherited)); render(); touch(); } }, "复制继承的账号配置") : null,
           h("button", { type: "button", class: "ghost", onclick() { write([...entries(), ""]); render(); touch(); } }, "添加 API key 账号"),
@@ -820,7 +854,6 @@
     out.push({ title: "连接", fields: [
       { type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" },
       { type: "keyConfig", path: ["key"], label: "API key / 账号池", wide: true, hint: "每项注册为独立 Magpie 账号。可填写账号 ID、显示名称、cred（签到凭据）和 balance_key；账号池可添加多把密钥并分别绑定凭据。" },
-      { type: "urls", path: ["balance_key"], label: "余额查询密钥", wide: true, secret: true, addLabel: "添加余额查询密钥", hint: "账号可用 balance_key 覆盖此配置；配置级余额密钥优先于池内逐密钥凭据。OpenAI / Sub2API 不填时使用 API key；NewAPI 必须在 balance_key 填写系统访问令牌，不使用模型 key，未填则不查询。需要时在固定请求头 headers.New-Api-User 设置用户 ID。" },
       { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "不要放 Authorization，认证使用密钥。" },
       B(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
       B(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),

@@ -114,7 +114,7 @@ magpie models
 - `baseURL`：API 根地址，支持字符串或非空字符串数组；数组用于同供应商多地址 fallback。
 - `key`：API key 账号配置。接受单个字符串、单个 `{ "id": "account", "name": "Account", "key": "…", "cred": "…" }`，或数组；数组中的每项注册为独立 Magpie 账号。池项格式为 `{ "id": "keypool1", "name": "KeyPool 1", "keys": ["…", { "key": "…", "cred": "…" }] }`，池整体注册为一个账号，池内密钥按顺序 fallback，余额汇总池内密钥。`id` 是稳定 key/pool 标识，`name` 是账号显示名，`cred` 与对应 key 绑定。省略 `models` 时，各 key/pool 分别请求 `/models` 并只注册其可用模型。
 - `apiKey`：`key` 的兼容别名；同时填写时内容必须一致。推荐迁移为 `key`，不再支持独立 `keyPools` 或模型级 `keyPools`。
-- `balance_key`：余额查询专用凭据，支持字符串或字符串数组；配置后优先于 `key` 使用，不影响推理认证。OpenAI / Sub2API style 未配置时沿用 `key`；NewAPI style 必须填写系统访问令牌，缺失时不查询，不回退模型 key。也可在 `key` 账号对象中与 `cred` 并列设置 `balance_key`，覆盖供应商级配置；池内逐密钥对象也可绑定 `balance_key`，但配置级余额密钥优先于池内逐密钥凭据。
+- API key 的 `balance_key`：与 `cred` 同级的余额查询专用凭据，值为非空字符串。普通令牌直接填写；NewAPI 需要用户 ID 时，填写 JSON 字符串 `"{\"key\":\"系统访问令牌\",\"user_id\":12345}"`。JSON 内 `user_id` 可省略，填写时为正安全整数或对应的数字字符串。支持 `key` / `apiKey` 账号对象、池对象和池内逐密钥对象；池对象的 `balance_key` 优先于池内绑定。供应商、全局和模板的独立 `balance_key` 已移除，请迁入对应账号。OpenAI / Sub2API 未配置时沿用模型 key；NewAPI 缺失系统令牌时不查询，不回退模型 key。余额凭据不影响推理认证。
 - `http1Only`：设为 `true` 时强制该供应商的上游请求使用 HTTP/1.1，包括模型发现、推理、原生压缩和搜索；默认 `false`，沿用运行时的协议选择。跨供应商摘要遵循目标供应商自己的配置；此项不改变 `protocol` 指定的接口类型，也不影响公共模型目录请求。
 - `rejectUnauthorized`：设为 `false` 时跳过 HTTPS 证书校验；默认 `true` 验证证书。仅用于自签名证书的开发环境，生产环境应始终验证证书。
 - `icon`：可选的非空供应商图标 URL 或路径，用于 Magpie 界面显示。省略时从 `baseURL` 的站点根目录（不含 `/v1` 等 API 路径；数组取首个地址）获取 `/favicon.ico`，若不是图片则读取首页声明的图标（如 `/logo.svg`）。只缓存验证为图片的成功结果，失败可在重新加载时重试；公开图标探测不携带 API 密钥或自定义请求头。图标最终由 Magpie 客户端加载，客户端也须能访问该 URL。
@@ -152,11 +152,24 @@ magpie models
 
 **Sub2API style** 使用推理 API key 的 Bearer 认证，不需要网页 access/refresh token。仅查询首个 API 根地址下的 `usage`，保留部署路径前缀（例如 `https://site.example/proxy/v1` → `/proxy/v1/usage`），不探测站点根路径。`remaining` 可能是钱包余额、密钥剩余额度或订阅剩余额度；不会把 `usage` 中的已用金额当成余额。缺少有限数值、返回错误或 `isValid: false` 时视为查询失败；订阅的负数无限额度标记不会当成余额显示。
 
-**NewAPI style** 仅使用显式配置的 `balance_key` 系统访问令牌，不使用模型 API key，缺失令牌时不查询。令牌原样放入 `Authorization`，不自动添加 `Bearer`；站点需要用户 ID 时，可在 `headers` 中设置 `"New-Api-User": "用户 ID"`。只读站点 `GET /api/user/self`：去掉 `baseURL` 末尾的 `/v1`，保留部署路径前缀，例如 `https://site.example/proxy/v1` → `https://site.example/proxy/api/user/self`。余额固定按 `data.quota / 500000` 换算为美元，不探测其他换算比例，不执行登录、签到或消耗额度的回退请求。
+**NewAPI style** 仅使用对应 API key 账号的 `balance_key` 系统访问令牌，不使用模型 API key，缺失令牌时不查询。令牌原样放入 `Authorization`，不自动添加 `Bearer`。站点要求用户 ID 时，将令牌和该账号的数字 ID 编码成 JSON 字符串，与签到凭据 `cred` 并列配置：
+
+```json
+{
+  "balance": "newapi",
+  "key": {
+    "key": "模型 API key",
+    "cred": "签到凭据",
+    "balance_key": "{\"key\":\"系统访问令牌\",\"user_id\":12345}"
+  }
+}
+```
+
+`apiKey` 兼容别名采用相同结构。多个系统令牌分别绑定到对应账号或池内密钥，不放在一个 `balance_key` 数组里。图形化配置在每个账号的 `balance_key` 中提供普通令牌 / NewAPI JSON 格式选择，编辑后仍保存为字符串。原先放在 `headers.New-Api-User` 的 ID 请移入该 JSON 字符串的 `user_id`；余额查询不沿用共享用户 ID 请求头。401 用户 ID 错误会提示检查该字段，不猜测 ID。只读站点 `GET /api/user/self`：去掉 `baseURL` 末尾的 `/v1`，保留部署路径前缀，例如 `https://site.example/proxy/v1` → `https://site.example/proxy/api/user/self`。余额固定按 `data.quota / 500000` 换算为美元，不探测其他换算比例，不执行登录、签到或消耗额度的回退请求。
 
 余额查询使用配置中的**首个 `baseURL`**，每个 key 账号单独查询；池账号分别查询规范化、去重后的余额查询凭据并求和，NewAPI 有多少显式系统访问令牌就查询多少，不为未配置令牌的模型 key 发起请求。不尝试备用地址，也不读取或修改推理的 fallback 队列。最多同时查询 4 个凭据，所有查询共享 8 秒超时。池内全部查询成功时显示完整余额，部分成功时标记部分余额；全部失败时不提供余额窗口。它只用于显示，不影响推理或路由，也不会向界面暴露密钥等凭据。
 
-池内余额按**不同余额查询凭据**计算；多个凭据可能指向同一钱包，余额会重复累加。请确保池内额度可以相加且使用相同单位。
+池内余额按**不同余额查询凭据**计算，按规范化后的令牌与用户 ID 组合去重；多个凭据可能指向同一钱包，余额会重复累加。请确保池内额度可以相加且使用相同单位。
 
 ### 供应商签到：内置预设与自定义
 

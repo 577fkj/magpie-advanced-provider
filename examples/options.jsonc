@@ -38,8 +38,13 @@
       "http1Only": false, // true 强制本供应商的上游请求使用 HTTP/1.1；false / 省略沿用运行时默认。
       "rejectUnauthorized": true, // false 跳过 HTTPS 证书校验；默认 true 验证证书；仅用于自签名证书的开发环境。
       "key": "replace-with-provider-key", // 单个 API key 账号；对象数组中每项独立注册为 Magpie 账号。
-      // "balance_key": "replace-with-balance-key", // 只用于余额查询；OpenAI / Sub2API 未设置时沿用 key。
-      // NewAPI 必须在 balance_key 填系统访问令牌，不使用模型 key；缺失令牌不查询。支持字符串数组或逐 key 绑定。
+      // balance_key 与 cred 同级，放在 API key 账号、池或池内逐 key 对象中，值保持非空字符串。
+      // 普通余额令牌直接填写字符串；NewAPI 需要用户 ID 时编码为 JSON 字符串：
+      // "key": { "key": "replace-with-provider-key", "cred": "associated-credential",
+      //   "balance_key": "{\"key\":\"replace-with-system-token\",\"user_id\":12345}" },
+      // JSON 内 user_id 可省略；填写时为正安全整数或数字字符串。NewAPI 缺失系统令牌不查询，不回退模型 key。
+      // OpenAI / Sub2API 未配置 balance_key 时沿用模型 key；池级 balance_key 优先于池内绑定。
+      // 供应商、全局和模板不配置独立 balance_key；多个余额令牌分别绑定对应账号或池内密钥。
       // 启用签到时用对象绑定凭据，例如 { "id": "primary", "key": "replace-with-key", "cred": "replace-with-web-token-or-cookie" }。
       // "key": [{ "id": "primary", "name": "Primary", "key": "replace-with-key", "cred": "associated-credential" },
       //   { "id": "keypool1", "name": "KeyPool 1", "keys": ["replace-with-key-a", { "key": "replace-with-key-b", "cred": "associated-credential" }] }],
@@ -132,12 +137,15 @@
       // Sub2API 不探测根路径或 billing；缺失/无效余额和订阅无限额度标记不显示数值。
       // NewAPI style：只读 GET /api/user/self，余额固定为 data.quota / 500000 美元，不探测其他换算比例。
       // 去掉 baseURL 末尾 /v1 并保留部署前缀，如 https://site.example/proxy/v1 -> https://site.example/proxy/api/user/self。
-      // balance_key 系统访问令牌原样放入 Authorization，不自动加 Bearer；需要时在 headers 设置 "New-Api-User": "用户 ID"。
+      // API key 的 balance_key 是普通令牌或编码 {key,user_id} 的 JSON 字符串，与 cred 同级。
+      // JSON 内 key 原样放入 Authorization，不自动加 Bearer；user_id 作为该令牌的 New-Api-User。
+      // 用户 ID 必须属于系统令牌对应账号，不是用户名；原 headers.New-Api-User 请移入该 JSON 字符串，余额查询不沿用共享头。
+      // 401 用户 ID 错误会提示检查 API key 的 balance_key JSON 字符串中的 user_id。
       // 不执行登录、签到或消耗额度的回退请求；未配置系统访问令牌不查询，不回退模型 key。
       // 在首个 baseURL 分别查询去重后的余额查询凭据并汇总；NewAPI 有多少显式令牌查多少，不查询未配置令牌的模型 key。
       // 最多 4 个凭据并发，共享 8 秒超时；不查询备用地址。
       // 部分失败显示“余额（部分）”及成功数/总数，全部失败不显示数值；不修改推理 fallback 队列，不影响注册、推理或路由。
-      // 去重密钥/系统访问令牌后，不同凭据仍可能指向同钱包并重复计数，请确保额度可相加且单位相同；不做钱包去重。
+      // 按令牌与用户 ID 组合去重；不同凭据仍可能指向同钱包并重复计数，请确保额度可相加且单位相同；不做钱包去重。
       "balance": "openai",
 
       // 可选：注册 Magpie 原生签到；省略或 false 禁用。仅在宿主触发签到时执行，不在注册或推理时执行。

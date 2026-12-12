@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import plugin from "../autocompact.provider.js";
 import { providerUsage } from "../lib/provider-balance.js";
-import { providerSettings } from "../lib/provider-config.js";
+import { providerAccounts, providerBalanceCredentials, providerSettings } from "../lib/provider-config.js";
 import { createUpstreamFallback } from "../lib/upstream-fallback.js";
 
 const base = { id: "billing", baseURL: "https://billing.example/v1", key: "configured-key", models: { test: {} } };
@@ -106,7 +106,7 @@ test("NewAPI native usage reads system balance tokens without exposing inference
     calls.push([url.href, token]);
     assert.equal(url.href, "https://billing.example/proxy/api/user/self");
     assert.ok(["system-a", "system-b"].includes(token));
-    assert.equal(init.headers.get("new-api-user"), "42");
+    assert.equal(init.headers.get("new-api-user"), token === "system-a" ? "42" : "73");
     assert.equal(init.headers.get("accept"), "application/json");
     assert.equal(init.headers.get("x-api-key"), null);
     assert.equal(init.headers.get("api-key"), null);
@@ -119,9 +119,9 @@ test("NewAPI native usage reads system balance tokens without exposing inference
   });
   const config = { ...base, balance: "newapi", protocol: "anthropic", http1Only: true, rejectUnauthorized: false,
     baseURL: ["https://billing.example/proxy/v1", "https://backup.example/v1"],
-    key: { id: "pool", keys: [{ key: "model-a", balance_key: " system-a " }, "model-without-token",
-      { key: "model-b", balance_key: "system-b" }, { key: "model-c", balance_key: "system-a" }] },
-    headers: { "New-Api-User": "42", "x-custom": "kept", Authorization: "stale", "x-api-key": "stale", "api-key": "stale" } };
+    key: { id: "pool", keys: [{ key: "model-a", balance_key: JSON.stringify({ key: " system-a ", user_id: 42 }) }, "model-without-token",
+      { key: "model-b", balance_key: JSON.stringify({ key: "system-b", user_id: "73" }) }, { key: "model-c", balance_key: JSON.stringify({ key: "system-a", user_id: "042" }) }] },
+    headers: { "New-Api-User": "stale-user", "x-custom": "kept", Authorization: "stale", "x-api-key": "stale", "api-key": "stale" } };
   const hooks = await plugin(client, { providers: { billing: config } });
   assert.equal(calls.length, 0);
   assert.deepEqual(await hooks.auth.usage(), windowFor(3.25));
@@ -129,32 +129,145 @@ test("NewAPI native usage reads system balance tokens without exposing inference
   assert.equal(config.key.keys[0].key, "model-a");
 });
 
-test("NewAPI respects global balance tokens and isolates per-account overrides", async (t) => {
+test("NewAPI isolates API key alias account identities and preserves JSON strings at registration", async (t) => {
   const calls = [];
   mockFetch(t, async (url, init) => {
-    const token = init.headers.get("authorization");
-    calls.push(token);
+    calls.push([init.headers.get("authorization"), init.headers.get("new-api-user")]);
     assert.equal(url.pathname, "/api/user/self");
-    return Response.json({ data: { quota: token === "account-token" ? 500000 : 1000000 } });
+    return Response.json({ data: { quota: init.headers.get("new-api-user") === "42" ? 500000 : 1000000 } });
   });
   const { Provider02 } = await import("../autocompact.provider.js");
-  const options = { global: { balance: "newapi", balance_key: "global-token" }, providers: { billing: {
-    ...base, key: [{ key: "model-a", balance_key: "account-token" }, "model-b"],
-  } } };
+  const { key: _key, ...config } = base;
+  const apiKey = [{ key: "model-a", cred: "checkin-a", balance_key: JSON.stringify({ key: "shared-token", user_id: 42 }) },
+    { key: "model-b", cred: "checkin-b", balance_key: JSON.stringify({ key: "shared-token", user_id: "073" }) }];
+  const options = { providers: { billing: { ...config, balance: "newapi", apiKey } } };
   const first = await plugin(client, options), second = await Provider02(client, options);
   assert.deepEqual(await first.auth.usage(), windowFor(1));
   assert.deepEqual(await second.auth.usage(), windowFor(2));
-  assert.deepEqual(calls, ["account-token", "global-token"]);
-  calls.length = 0;
-  assert.deepEqual(await providerUsage({ ...base, balance: "newapi", balance_key: [" token-a ", "token-a", "token-b"] }), windowFor(4));
-  assert.deepEqual(calls.sort(), ["token-a", "token-b"]);
+  assert.deepEqual(calls, [["shared-token", "42"], ["shared-token", "73"]]);
+  const accounts = providerAccounts(options.providers.billing, base.id);
+  assert.deepEqual(accounts.map(({ config: account }) => account.accountBalanceKey), apiKey.map(({ balance_key }) => balance_key));
+  assert.deepEqual(accounts.map(({ config: account }) => account.cred), ["checkin-a", "checkin-b"]);
+  for (const [index, { config: account, id }] of accounts.entries()) {
+    assert.equal(Object.hasOwn(account, "balance_key"), false);
+    assert.doesNotThrow(() => providerSettings(account, id));
+    const router = createUpstreamFallback(account, id);
+    await router.fetch(`${base.baseURL}/responses`, {}, async (_url, init) => {
+      assert.equal(init.headers.get("authorization"), `Bearer model-${index === 0 ? "a" : "b"}`);
+      assert.equal(init.headers.get("new-api-user"), null);
+      assert.equal(init.headers.get("x-api-key"), null);
+      return new Response("ok");
+    });
+  }
+});
+
+test("balance JSON strings normalize and deduplicate by token and canonical user ID", () => {
+  const values = [" shared-token ", JSON.stringify({ key: "shared-token" }),
+    JSON.stringify({ key: " shared-token ", user_id: 42 }), JSON.stringify({ key: "shared-token", user_id: " 0042 " }),
+    JSON.stringify({ key: "shared-token", user_id: "73" }), JSON.stringify({ key: "other-token", user_id: Number.MAX_SAFE_INTEGER })];
+  const config = { ...base, balance: "newapi", key: { keys: values.map((balance_key, index) => ({ key: `model-${index}`, balance_key })) } };
+  const expected = [{ key: "shared-token" }, { key: "shared-token", user_id: "42" }, { key: "shared-token", user_id: "73" },
+    { key: "other-token", user_id: String(Number.MAX_SAFE_INTEGER) }];
+  assert.deepEqual(providerBalanceCredentials(config, base.id), expected);
+  const [account] = providerAccounts(config, base.id);
+  assert.deepEqual(providerBalanceCredentials(account.config, account.id), expected);
+  assert.deepEqual(account.config.credentialBindings.map(({ balance_key }) => balance_key), values);
+  assert.equal(config.key.keys[0].balance_key, " shared-token ", "normalization must not mutate source options");
+});
+
+test("balance JSON strings reject invalid IDs and malformed values at every account scope", () => {
+  const invalidIDs = [null, false, true, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1,
+    "", " ", "0", "000", "-1", "+1", "1.0", "1e2", "42abc", "9007199254740992", {}, []];
+  const invalidValues = [null, "", " ", 1, false, {}, { key: "token" }, [], ["token"],
+    "{", " {broken-json", '{"key":"token",}', '{"key":"token"}[]', "{}", '{"key":null}', '{"key":1}', '{"key":" "}',
+    '{"key":"token","user_id":1e309}', ...invalidIDs.map((user_id) => JSON.stringify({ key: "system-token", user_id }))];
+  for (const balance_key of invalidValues) {
+    for (const key of [{ key: "model", balance_key }, { keys: ["model"], balance_key }, { keys: [{ key: "model", balance_key }] }]) {
+      const config = { ...base, key };
+      assert.throws(() => providerAccounts(config, base.id), /balance_key/);
+      assert.throws(() => providerSettings(config, base.id), /balance_key/);
+      assert.throws(() => providerBalanceCredentials(config, base.id), /balance_key/);
+    }
+  }
+  for (const user_id of [1, " 0001 ", Number.MAX_SAFE_INTEGER, String(Number.MAX_SAFE_INTEGER)]) {
+    const config = { ...base, key: { key: "model", balance_key: JSON.stringify({ key: "token", user_id }) } };
+    assert.deepEqual(providerBalanceCredentials(config, base.id), [{ key: "token", user_id: String(Number(user_id)) }]);
+  }
+});
+
+test("provider, global and template balance keys are rejected even with account credentials", async () => {
+  const account = { key: "model", balance_key: JSON.stringify({ key: "account-token", user_id: 42 }) };
+  const legacy = { ...base, key: account, balance_key: "provider-token" };
+  assert.throws(() => providerSettings(legacy, base.id), /balance_key.*迁移.*API key/);
+  assert.throws(() => providerAccounts(legacy, base.id), /balance_key.*迁移.*API key/);
+  for (const options of [
+    { providers: { billing: legacy } },
+    { global: { balance_key: "global-token" }, providers: { billing: { ...base, key: account } } },
+    { templates: { legacy: { balance_key: "template-token" } }, providers: { billing: { ...base, key: account, templates: ["legacy"] } } },
+  ]) await assert.rejects(plugin(client, options), /balance_key.*API key/);
+});
+
+test("account and pool balance strings override bindings without inheriting other account identities", () => {
+  const config = { ...base, balance: "newapi", key: [
+    { key: "model-a", balance_key: JSON.stringify({ key: "account-token", user_id: 73 }) },
+    { key: "model-b" },
+    { id: "pool", balance_key: JSON.stringify({ key: "pool-token", user_id: 84 }), keys: [
+      { key: "model-c", balance_key: JSON.stringify({ key: "ignored-bound-token", user_id: 99 }) },
+    ] },
+    { id: "bindings", keys: [{ key: "model-d", balance_key: JSON.stringify({ key: "bound-token", user_id: 99 }) },
+      { key: "model-e", balance_key: "legacy-bound-token" }, "model-without-token"] },
+  ] };
+  const expected = [{ key: "account-token", user_id: "73" }, { key: "pool-token", user_id: "84" },
+    { key: "bound-token", user_id: "99" }, { key: "legacy-bound-token" }];
+  assert.deepEqual(providerBalanceCredentials(config, base.id), expected);
+  const accounts = providerAccounts(config, base.id);
+  assert.deepEqual(accounts.map(({ config: account }) => providerBalanceCredentials(account, account.id)), [
+    [expected[0]], [], [expected[1]], expected.slice(2),
+  ]);
+  assert.equal(accounts[2].config.accountBalanceKey, config.key[2].balance_key);
+});
+
+test("NewAPI pool account balance strings override binding identities in native hooks", async (t) => {
+  const calls = [];
+  mockFetch(t, async (_url, init) => {
+    calls.push([init.headers.get("authorization"), init.headers.get("new-api-user")]);
+    return Response.json({ data: { quota: 500000 } });
+  });
+  const { Provider02 } = await import("../autocompact.provider.js");
+  const options = { providers: { billing: { ...base, balance: "newapi", key: [
+    { id: "pool-a", balance_key: JSON.stringify({ key: "shared-token", user_id: 42 }), keys: [
+      { key: "model-a", cred: "checkin-a", balance_key: JSON.stringify({ key: "ignored-token", user_id: 99 }) }, "model-b",
+    ] },
+    { id: "pool-b", balance_key: JSON.stringify({ key: "shared-token", user_id: 73 }), keys: ["model-c"] },
+  ] } } };
+  const first = await plugin(client, options), second = await Provider02(client, options);
+  assert.deepEqual(await first.auth.usage(), windowFor(1));
+  assert.deepEqual(await second.auth.usage(), windowFor(1));
+  assert.deepEqual(calls, [["shared-token", "42"], ["shared-token", "73"]]);
+});
+
+test("NewAPI keeps same-token pool identities isolated and deletes shared headers for unbound identities", async (t) => {
+  const calls = [];
+  mockFetch(t, async (url, init) => {
+    assert.equal(url.pathname, "/api/user/self");
+    calls.push([init.headers.get("authorization"), init.headers.get("new-api-user")]);
+    return Response.json({ data: { quota: 500000 } });
+  });
+  const values = [" shared-token ", JSON.stringify({ key: "shared-token" }), JSON.stringify({ key: "shared-token", user_id: 42 }),
+    JSON.stringify({ key: "shared-token", user_id: "042" }), JSON.stringify({ key: "shared-token", user_id: 73 })];
+  const config = { ...base, balance: "newapi", headers: { "nEw-ApI-uSeR": "inherited-user" },
+    key: { keys: values.map((balance_key, index) => ({ key: `model-${index}`, balance_key })) } };
+  const hooks = await plugin(client, { providers: { billing: config } });
+  assert.deepEqual(await hooks.auth.usage(), windowFor(3));
+  assert.deepEqual(calls, [["shared-token", null], ["shared-token", "42"], ["shared-token", "73"]]);
+  assert.equal(config.headers["nEw-ApI-uSeR"], "inherited-user");
 });
 
 test("NewAPI never substitutes model keys for missing balance_key", async (t) => {
   let calls = 0;
   mockFetch(t, () => { calls++; throw new Error("Model credentials must not reach site APIs"); });
   for (const key of ["model-key", { key: "model-key" }, { id: "pool", keys: ["model-a", "model-b"] }]) {
-    const config = { ...base, balance: "newapi", key };
+    const config = { ...base, balance: "newapi", key, headers: { "New-Api-User": "42" } };
     const hooks = await plugin(client, { providers: { billing: config } });
     for (const result of [await providerUsage(config), await hooks.auth.usage()]) {
       assert.deepEqual(result.windows, []);
@@ -170,6 +283,7 @@ test("NewAPI preserves site deployment paths and converts only finite account qu
   mockFetch(t, async (url, init) => {
     assert.equal(url.pathname, expectedPath);
     assert.equal(init.headers.get("authorization"), "system-token");
+    assert.equal(init.headers.get("new-api-user"), null, "legacy tokens remain usable on sites that do not require an ID");
     return Response.json(body);
   });
   for (const [baseURL, path] of [["https://billing.example/v1", "/api/user/self"], ["https://billing.example/", "/api/user/self"],
@@ -177,13 +291,13 @@ test("NewAPI preserves site deployment paths and converts only finite account qu
     expectedPath = path;
     for (const quota of [0, "0", 625000, "625000", -500000]) {
       body = { success: true, data: { quota, used_quota: 0 } };
-      assert.deepEqual(await providerUsage({ ...base, baseURL, balance: "newapi", balance_key: "system-token" }), windowFor(Number(quota) / 500000));
+      assert.deepEqual(await providerUsage({ ...base, baseURL, balance: "newapi", key: { key: base.key, balance_key: "system-token" } }), windowFor(Number(quota) / 500000));
     }
   }
   for (body of [null, {}, { quota: 500000 }, { data: { used_quota: 500000 } }, { data: { remain_quota: 500000 } },
     { error: "private-token", data: { quota: 500000 } }, { success: false, message: "private-token", data: { quota: 500000 } },
     ...[null, "", " ", "NaN", "Infinity", true, {}, []].map((quota) => ({ data: { quota } }))]) {
-    const result = await providerUsage({ ...base, baseURL: "https://billing.example/proxy", balance: "newapi", balance_key: "system-token" });
+    const result = await providerUsage({ ...base, baseURL: "https://billing.example/proxy", balance: "newapi", key: { key: base.key, balance_key: "system-token" } });
     assert.deepEqual(result.windows, []);
     assert.match(result.error, /NewAPI/);
     assert.doesNotMatch(JSON.stringify(result), /private-token|system-token/);
@@ -202,14 +316,52 @@ test("NewAPI HTTP, WAF and network errors yield partial balances without login o
   });
   for (mode of ["http", "waf", "network"]) {
     calls = 0;
-    assert.deepEqual(await providerUsage({ ...base, balance: "newapi", balance_key: ["good-token", "private-token"] }), {
+    assert.deepEqual(await providerUsage({ ...base, balance: "newapi", key: { keys: [
+      { key: "model-a", balance_key: "good-token" }, { key: "model-b", balance_key: "private-token" },
+    ] } }), {
       windows: [{ name: "余额（部分）", balance: 0, aside: true }], error: "余额查询部分成功（1/2）",
     });
     assert.equal(calls, 2);
-    const result = await providerUsage({ ...base, balance: "newapi", balance_key: "private-token" });
+    const result = await providerUsage({ ...base, balance: "newapi", key: { key: base.key, balance_key: "private-token" } });
     assert.deepEqual(result.windows, []);
     assert.doesNotMatch(JSON.stringify(result), /private-token|html/);
   }
+});
+
+test("NewAPI user ID rejections guide bound configuration without exposing upstream messages", async (t) => {
+  let message, calls = 0;
+  mockFetch(t, async (url, init) => {
+    calls++;
+    assert.equal(url.pathname, "/api/user/self");
+    if (init.headers.get("new-api-user") === "42" || init.headers.get("authorization") === "good-token") {
+      return Response.json({ data: { quota: 625000 } });
+    }
+    return Response.json({ success: false, message }, { status: 401 });
+  });
+  const config = { ...base, balance: "newapi", key: { key: base.key, balance_key: "system-token" } };
+  const hooks = await plugin(client, { providers: { billing: config } });
+  for (message of ["无权进行此操作，未提供 New-Api-User", "无权进行此操作，New-Api-User 格式错误", "无权进行此操作，New-Api-User 与登录用户不匹配"]) {
+    calls = 0;
+    assert.deepEqual(await hooks.auth.usage(), {
+      error: "余额暂不可用：请在 API key 的 balance_key JSON 字符串中的 user_id 配置与系统访问令牌所属账号一致的数字用户 ID", windows: [],
+    });
+    assert.equal(calls, 1, "do not guess user IDs or probe other endpoints");
+  }
+  message = "private-token New-Api-User private-account";
+  const result = await hooks.auth.usage();
+  assert.deepEqual(result.windows, []);
+  assert.doesNotMatch(JSON.stringify(result), /private-token|private-account|headers.New-Api-User/);
+  message = "无权进行此操作，未提供 New-Api-User";
+  assert.deepEqual(await providerUsage({ ...config, key: { keys: [
+    { key: "model-a", balance_key: "system-token" }, { key: "model-b", balance_key: "good-token" },
+  ] } }), {
+    windows: [{ name: "余额（部分）", balance: 1.25, aside: true }], error: "余额查询部分成功（1/2）",
+  });
+  const stale = await plugin(client, { providers: { billing: { ...config, headers: { "New-Api-User": "42" } } } });
+  assert.match((await stale.auth.usage()).error, /API key 的 balance_key JSON 字符串中的 user_id/);
+  const configured = await plugin(client, { providers: { billing: { ...config,
+    key: { key: base.key, balance_key: JSON.stringify({ key: "system-token", user_id: 42 }) }, headers: { "New-Api-User": "wrong-user" } } } });
+  assert.deepEqual(await configured.auth.usage(), windowFor(1.25));
 });
 
 test("NewAPI token workers share the deadline and preserve completed balances", async (t) => {
@@ -228,7 +380,8 @@ test("NewAPI token workers share the deadline and preserve completed balances", 
       init.signal.addEventListener("abort", () => { clearTimeout(timer); active--; reject(init.signal.reason); }, { once: true });
     });
   });
-  assert.deepEqual(await providerUsage({ ...base, balance: "newapi", balance_key: ["fast-token", ...Array.from({ length: 8 }, (_, i) => `stalled-${i}`)] }), {
+  const balanceTokens = ["fast-token", ...Array.from({ length: 8 }, (_, i) => `stalled-${i}`)];
+  assert.deepEqual(await providerUsage({ ...base, balance: "newapi", key: { keys: balanceTokens.map((balance_key, index) => ({ key: `model-${index}`, balance_key })) } }), {
     windows: [{ name: "余额（部分）", balance: 1, aside: true }], error: "余额查询部分成功（1/9）",
   });
   assert.equal(signals.size, 1);
@@ -251,10 +404,25 @@ test("balance_key takes precedence for balance queries without changing inferenc
     credentials.push(init.headers.get("authorization"));
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 100 });
   });
-  const config = { ...base, balance_key: "balance-only-key" };
+  const config = { ...base, key: { key: base.key, balance_key: "balance-only-key" } };
   assert.deepEqual(await providerUsage(config), windowFor(9));
   assert.deepEqual(credentials, ["Bearer balance-only-key", "Bearer balance-only-key"]);
-  assert.deepEqual(config.key, "configured-key", "balance queries must not mutate inference credentials");
+  assert.deepEqual(config.key, { key: "configured-key", balance_key: "balance-only-key" }, "balance queries must not mutate inference credentials");
+});
+
+test("OpenAI and Sub2API read JSON credential keys without applying their user IDs", async (t) => {
+  const calls = [];
+  mockFetch(t, async (url, init) => {
+    calls.push([url.pathname, init.headers.get("authorization")]);
+    assert.equal(init.headers.get("new-api-user"), null);
+    return Response.json(url.pathname.endsWith("usage") && !url.pathname.includes("billing") ? { remaining: 9 }
+      : url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 100 });
+  });
+  for (const balance of ["openai", "sub2api"]) {
+    assert.deepEqual(await providerUsage({ ...base, balance, key: { key: base.key, balance_key: JSON.stringify({ key: " balance-only-key ", user_id: 42 }) } }), windowFor(9));
+  }
+  assert.deepEqual(calls, [["/v1/dashboard/billing/subscription", "Bearer balance-only-key"],
+    ["/v1/dashboard/billing/usage", "Bearer balance-only-key"], ["/v1/usage", "Bearer balance-only-key"]]);
 });
 
 test("key-bound balance_key overrides only its own key in an account pool", async (t) => {

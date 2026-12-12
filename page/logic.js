@@ -7,7 +7,7 @@
   const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
   const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
-  // 与 provider-plugin.js 的 mergeConfig 相同：对象递归合并，其余整项替换。
+  // 与 provider-plugin.js 的 mergeConfig 相同：对象递归合并，数组整项替换。
   function mergeConfig(target, source) {
     for (const [key, value] of Object.entries(source)) {
       if (isObj(value) && isObj(target[key])) target[key] = mergeConfig({ ...target[key] }, value);
@@ -70,6 +70,20 @@
     return null;
   }
 
+  function balanceKeyError(value) {
+    if (typeof value !== "string" || !value.trim()) return "必须是非空字符串；NewAPI 凭据请使用包含 key 和可选 user_id 的 JSON 对象字符串";
+    if (!value.trimStart().startsWith("{")) return null;
+    let entry;
+    try { entry = JSON.parse(value); } catch { return "JSON 格式错误，请填写包含 key 和可选 user_id 的 JSON 对象字符串"; }
+    if (!isObj(entry) || typeof entry.key !== "string" || !entry.key.trim()) return "JSON 对象必须包含非空字符串 key";
+    const id = entry.user_id;
+    if (Object.hasOwn(entry, "user_id") && !(typeof id === "number" && Number.isSafeInteger(id) && id > 0)
+      && !(typeof id === "string" && /^\d+$/.test(id.trim()) && Number.isSafeInteger(Number(id.trim())) && Number(id.trim()) > 0)) {
+      return "balance_key.user_id 必须是正安全整数或相应的数字字符串";
+    }
+    return null;
+  }
+
   function accountKeyError(value) {
     if (typeof value === "string") return value.trim() ? null : "密钥不能为空";
     if (!isObj(value)) return "必须是密钥字符串、密钥对象或密钥池对象";
@@ -79,20 +93,20 @@
         const bad = typeof entry === "string" ? (!entry.trim() ? "密钥不能为空" : null)
             : !isObj(entry) || typeof entry.key !== "string" || !entry.key.trim() ? "必须是密钥字符串或包含 key 的对象"
             : entry.cred !== undefined && typeof entry.cred !== "string" ? "cred 必须是字符串"
-              : entry.balance_key !== undefined && (typeof entry.balance_key !== "string" || !entry.balance_key.trim()) ? "balance_key 必须是非空字符串" : null;
+              : entry.balance_key !== undefined ? balanceKeyError(entry.balance_key) : null;
         if (bad) return `keys[${index}] ${bad}`;
       }
       if (value.id !== undefined && (typeof value.id !== "string" || !ID_RE.test(value.id))) return "id 必须是有效账号 ID";
       if (value.name !== undefined && (typeof value.name !== "string" || !value.name.trim())) return "name 必须是非空字符串";
       if (value.cred !== undefined && typeof value.cred !== "string") return "cred 必须是字符串";
-      if (value.balance_key !== undefined && (typeof value.balance_key !== "string" || !value.balance_key.trim())) return "balance_key 必须是非空字符串";
+      if (value.balance_key !== undefined) { const bad = balanceKeyError(value.balance_key); if (bad) return `balance_key ${bad}`; }
       return null;
     }
     if (typeof value.key !== "string" || !value.key.trim()) return "key 必须是非空字符串";
     if (value.id !== undefined && (typeof value.id !== "string" || !ID_RE.test(value.id))) return "id 必须是有效 key ID";
     if (value.name !== undefined && (typeof value.name !== "string" || !value.name.trim())) return "name 必须是非空字符串";
     if (value.cred !== undefined && typeof value.cred !== "string") return "cred 必须是字符串";
-    if (value.balance_key !== undefined && (typeof value.balance_key !== "string" || !value.balance_key.trim())) return "balance_key 必须是非空字符串";
+    if (value.balance_key !== undefined) { const bad = balanceKeyError(value.balance_key); if (bad) return `balance_key ${bad}`; }
     return null;
   }
 
@@ -311,10 +325,7 @@
       if (!entries.length) add(field, "至少需要一个账号");
       else for (const [index, value] of entries.entries()) { const bad = accountKeyError(value); if (bad) { add(field, `${index + 1}：${bad}`); break; } }
     }
-    if (cfg.balance_key !== undefined) {
-      const bad = stringListError(cfg.balance_key);
-      if (bad) add("balance_key", bad);
-    }
+    if (Object.hasOwn(cfg, "balance_key")) add("balance_key", "配置级 balance_key 已移除，请迁移到 key / apiKey 账号对象内，与 key / keys 和 cred 同级；值必须是字符串");
     if (cfg.key !== undefined && cfg.apiKey !== undefined && JSON.stringify(cfg.key) !== JSON.stringify(cfg.apiKey)) add("key", "key 与 apiKey 不一致");
     if (cfg.keyPools !== undefined) add("keyPools", "已移除，请将池配置迁移到 key 对象的 keys");
     if (cfg.models !== undefined) {
@@ -425,7 +436,10 @@
         add(scope, "templates", "必须引用已定义的模板"); continue;
       }
       merged[id] = mergedFor(options, config);
-      if (config.enabled === false) continue;
+      if (config.enabled === false) {
+        if (Object.hasOwn(config, "balance_key")) add(scope, "balance_key", "配置级 balance_key 已移除，请迁移到 key / apiKey 账号对象内，与 key / keys 和 cred 同级；值必须是字符串");
+        continue;
+      }
       layer(scope, config);
     }
     const hasLayerError = (scope, field) => errors.some((e) => e.scope === scope && (e.field === field || e.field.startsWith(`${field}.`)));
