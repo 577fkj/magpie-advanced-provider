@@ -58,6 +58,8 @@
       // 对象格式完全手动声明，不自动补齐；effort 档位可用 variants 的键声明。
       // 空数组或空对象无效；不要用空值表示自动获取。
       "models": {
+        // 自定义生图模型：在 Magpie 生图模型列表中使用，要求上游提供 OpenAI Images API。
+        // "canvas": { "modalities": { "output": ["image"] } },
         "coder": {
           "id": "actual-upstream-model-id", // 上游实际模型 ID；客户端选择 responses-main/coder。
           // "keys": ["primary", "keypool1"], // 仅在指定 key/pool 账号显示；省略表示所有账号可用。

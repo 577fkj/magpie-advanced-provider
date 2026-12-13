@@ -33,7 +33,17 @@ const providerSummaries = [];
 const messageRequests = [], messageSummaries = [];
 const storedResponses = new Map(), storedConversations = new Map([["conv_integration", []]]);
 let responseNumber = 0;
+const editBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff, 0x80]);
 const upstream = createServer(async (req, res) => {
+  if (req.url === "/v1/images/edits") {
+    const form = await new Response(req, { headers: req.headers }).formData();
+    const file = form.get("image");
+    if (form.get("model") !== "canvas" || !file || !Buffer.from(await file.arrayBuffer()).equals(editBytes)) {
+      res.writeHead(400).end("incorrect multipart edit"); return;
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ data: [{ b64_json: "ZWRpdA==" }] })); return;
+  }
   let raw = ""; for await (const chunk of req) raw += chunk;
   if (req.method === "HEAD") { res.writeHead(404).end(); return; }
   if (req.method === "GET") {
@@ -45,6 +55,13 @@ const upstream = createServer(async (req, res) => {
     res.end(JSON.stringify({ object: "list", data: [{ id: "test", object: "model" }] })); return;
   }
   const body = JSON.parse(raw);
+  if (req.url === "/v1/images/generations") {
+    if (req.headers.authorization !== "Bearer configured-key-a" || body.model !== "canvas") {
+      res.writeHead(400).end("unexpected image credentials or model"); return;
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ data: [{ b64_json: "aW1hZ2U=" }] })); return;
+  }
   if (req.url === "/v1/alpha/search") {
     nativeSearchRequests.push({ body, headers: { ...req.headers } });
     res.setHeader("content-type", "application/json");
@@ -353,7 +370,10 @@ const messages = Array.from({ length: 8 }, (_, i) => [{ role: "user", content: `
 async function request(path, body, headers = {}, expectedStatus = 200) {
   let response;
   try {
-    response = await fetch(`http://${addr}/v1/${path}`, { method: "POST", headers: { ...headers, authorization: "Bearer magpie", "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+    const multipart = body instanceof FormData;
+    response = await fetch(`http://${addr}/v1/${path}`, { method: "POST",
+      headers: { ...headers, authorization: "Bearer magpie", ...(!multipart && { "content-type": "application/json" }) },
+      body: multipart ? body : JSON.stringify(body), signal: AbortSignal.timeout(30000) });
   } catch (error) {
     throw new Error(`Gateway ${path} request failed (expected ${expectedStatus}; recent compaction attempts: ${compactionAttempts.slice(-12).join(", ")}): ${error.message}`, { cause: error });
   }
@@ -636,6 +656,24 @@ async function testSessions() {
   assert.equal(upstreamCredentials.at(-1), "Bearer configured-key-b");
 }
 
+async function testImages() {
+  const mixed = { baseURL: `${upstreamURL}/v1`, key: "configured-key-a", balance: false, maxMessages: 6,
+    models: { test: {}, canvas: { modalities: { output: ["image"] } } } };
+  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: { mixed } })]);
+  await startGateway();
+  const image = JSON.parse(await request("images/generations", { model: "mixed/canvas", prompt: "blue sky" }));
+  assert.equal(image.data[0].b64_json, "aW1hZ2U=");
+  const form = new FormData();
+  form.set("model", "mixed/canvas");
+  form.set("prompt", "add clouds");
+  form.set("image", new Blob([editBytes], { type: "image/png" }), "sky.png");
+  const edited = JSON.parse(await request("images/edits", form));
+  assert.equal(edited.data[0].b64_json, "ZWRpdA==");
+  assert.match(await request("responses", { model: "mixed/test", input: "hello", stream: false }), /native reply/);
+  await stopGateway();
+  console.log("PASS: Magpie Image through a mixed Responses provider.");
+}
+
 async function testCheckins() {
   await stopGateway();
   const source = `
@@ -700,14 +738,14 @@ async function testBalances() {
   await stopGateway();
   const shared = { models: { test: { name: "Local balance model" } }, http1Only: true, icon: `${upstreamURL}/favicon.ico` };
   await command(["plugin", "options", resolve("."), JSON.stringify({ providers: {
-    balance_a: { ...shared, baseURL: [`${billingURL}/v1`, `${billingURL}/backup/v1`], key: ["balance-key-a", "balance-fallback-key", " balance-key-a "] },
+    balance_a: { ...shared, baseURL: [`${billingURL}/v1`, `${billingURL}/backup/v1`], key: { keys: ["balance-key-a", "balance-fallback-key", " balance-key-a "] } },
     balance_b: { ...shared, baseURL: `${billingURL}/v1`, apiKey: "balance-key-b", balance: "openai" },
     balance_sub2api: { ...shared, baseURL: [`${billingURL}/proxy/v1`, `${billingURL}/backup/v1`], key: "balance-sub2api-key", balance: "sub2api", protocol: "anthropic" },
     balance_none: { ...shared, baseURL: `${billingURL}/v1`, key: "balance-none-key", balance: "none" },
     balance_root: { ...shared, baseURL: `${billingURL}/v1`, key: "balance-root-key", protocol: "anthropic" },
-    balance_partial: { ...shared, baseURL: `${billingURL}/v1`, key: ["balance-partial-key", "balance-partial-error-key", "balance-partial-key"] },
+    balance_partial: { ...shared, baseURL: `${billingURL}/v1`, key: { keys: ["balance-partial-key", "balance-partial-error-key", "balance-partial-key"] } },
     balance_off: { ...shared, baseURL: `${billingURL}/v1`, key: "balance-disabled-key", balance: false },
-    balance_error: { ...shared, baseURL: `${billingURL}/v1`, key: ["balance-error-key", "balance-error-key-2", "balance-error-key"] },
+    balance_error: { ...shared, baseURL: `${billingURL}/v1`, key: { keys: ["balance-error-key", "balance-error-key-2", "balance-error-key"] } },
   } })]);
   const installed = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(installed.loaded.find((plugin) => plugin.spec === resolve(".")).provides.sort(), [...expectedProviders].sort());
@@ -778,7 +816,7 @@ async function testFallback() {
   // Same-provider fallback runs inside the real Bun host, not Magpie's
   // cross-provider retries. Exhaust every URL for a key before moving that key.
   await stopGateway();
-  const fallbackConfig = { balance: false, baseURL: fallbackURLs, key: ["local-fallback-key-1", "local-fallback-key-2"],
+  const fallbackConfig = { balance: false, baseURL: fallbackURLs, key: { keys: ["local-fallback-key-1", "local-fallback-key-2"] },
     models: { test: { name: "Local fallback model" } }, http1Only: true, icon: `${upstreamURL}/favicon.ico` };
   const initialPairs = ["a:local-fallback-key-1", "b:local-fallback-key-1", "a:local-fallback-key-2", "b:local-fallback-key-2"];
   const assertFallbackAttempts = (start, pairs, method = "POST", path = "/v1/responses") => {
@@ -824,7 +862,9 @@ async function testFallback() {
   // process below, since each process deliberately starts with fresh queues.
   fallbackStart = fallbackAttempts.length;
   await startGateway();
-  assertFallbackAttempts(fallbackStart, initialPairs, "GET", "/v1/models");
+  // Magpie refreshes the list after registration. Every refresh must use the winning pair.
+  const refreshes = fallbackAttempts.length - fallbackStart - initialPairs.length;
+  assertFallbackAttempts(fallbackStart, [...initialPairs, ...Array.from({ length: refreshes }, () => initialPairs[3])], "GET", "/v1/models");
   fallbackStart = fallbackAttempts.length;
   const discoveredReply = await request("responses", { model: "fallback_discovery/test", input: "discovery and inference share routing state", store: false, stream: false });
   assert.match(discoveredReply, /fallback reply/);
@@ -920,10 +960,13 @@ try {
   assert.deepEqual(fresh.loaded.find((p) => p.spec === resolve(".")).provides ?? [], []);
   await command(["provider", "add", "Plain", "id=plain", `url=${upstreamURL}/v1`, "key=local-plain-key", "models=test", "list=off"]);
   const balanceOnly = process.argv.includes("--balance-only"), fallbackOnly = process.argv.includes("--fallback-only"), checkinOnly = process.argv.includes("--checkin-only");
-  if (!balanceOnly && !checkinOnly) await testFallback();
-  if (!fallbackOnly && !balanceOnly && !checkinOnly) await testSessions();
-  if (!fallbackOnly && !checkinOnly) await testBalances();
-  if (!fallbackOnly && !balanceOnly) await testCheckins();
+  const imagesOnly = process.argv.includes("--images-only");
+  const all = !fallbackOnly && !balanceOnly && !checkinOnly && !imagesOnly;
+  if (all || imagesOnly) await testImages();
+  if (all || fallbackOnly) await testFallback();
+  if (all) await testSessions();
+  if (all || balanceOnly) await testBalances();
+  if (all || checkinOnly) await testCheckins();
 
   // Empty configuration removes all registrations without reviving the old
   // form/account metadata path. Previously saved credentials are retained.
@@ -932,10 +975,10 @@ try {
   const empty = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(empty.loaded.find((p) => p.spec === resolve(".")).provides ?? [], []);
   const retainedCredentials = JSON.parse(await readFile(join(sandbox, ".config/magpie/plugin-auth.json"), "utf8"));
-  if (!balanceOnly && !checkinOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "local-fallback-key-1"));
-  if (!fallbackOnly && !balanceOnly && !checkinOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "rotated-key-a"));
-  if (!fallbackOnly && !checkinOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "balance-key-a"));
-  if (!fallbackOnly && !balanceOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "checkin-code-key"));
+  if (all || fallbackOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "local-fallback-key-1"));
+  if (all) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "rotated-key-a"));
+  if (all || balanceOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "balance-key-a"));
+  if (all || checkinOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "checkin-code-key"));
   await startGateway();
   const remaining = await fetch(`http://${addr}/v1/models`, { headers: { authorization: "Bearer magpie" }, signal: AbortSignal.timeout(5000) });
   assert.equal(remaining.status, 200);
@@ -944,7 +987,7 @@ try {
   // Magpie retains historical model listings independently of plugin hooks;
   // the empty `provides` above verifies this plugin no longer registers any.
   assert.doesNotMatch(logs, /SyntaxError|ReferenceError/i);
-  if (!fallbackOnly && !balanceOnly && !checkinOnly) console.log("PASS: real Magpie Provider + Bun: Responses, Chat Completions and Anthropic Messages upstreams via providers-only configuration without login, isolated credentials, summary/pack, disabled native compression for message upstreams, trigger > compact > summary > optional pack, stable IDs on compaction, independent request-count rotation, no-threshold passthrough, exhausted-policy errors without host retries, tool calls, previous_response_id, conversations, JSON/SSE, and restart.");
+  if (all) console.log("PASS: real Magpie Provider + Bun: Responses, Chat Completions and Anthropic Messages upstreams via providers-only configuration without login, isolated credentials, summary/pack, disabled native compression for message upstreams, trigger > compact > summary > optional pack, stable IDs on compaction, independent request-count rotation, no-threshold passthrough, exhausted-policy errors without host retries, tool calls, previous_response_id, conversations, JSON/SSE, and restart.");
 } catch (error) { console.error(logs); console.error(error); throw error; }
 finally {
   await stopGateway();

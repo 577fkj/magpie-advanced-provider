@@ -897,7 +897,7 @@ test("插件图标引用随包发布的 logo.svg", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.match(pkg.magpie.icon, /^data:image\/svg\+xml;base64,/);
   assert.ok(pkg.files.includes("logo.svg"));
-  const svg = readFileSync(new URL("../logo.svg", import.meta.url), "utf8");
+  const svg = readFileSync(new URL("../logo.svg", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   assert.equal(Buffer.from(pkg.magpie.icon.split(",")[1], "base64").toString("utf8"), svg);
   assert.match(svg, /<svg\b[^>]*xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
 });

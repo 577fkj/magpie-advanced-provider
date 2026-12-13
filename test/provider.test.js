@@ -466,6 +466,70 @@ test("optional controls default to passthrough, responses and enabled pack; inva
 });
 
 
+test("image models use Images API alongside Responses models on discovery and refresh", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const data = [{ id: "canvas", kind: "image" }, { id: "art", modalities: { output: ["image"] } },
+    { id: "openai/gpt-image-2" }, { id: "vision", type: "image", output_modalities: ["text", "image"] }, { id: "gemini-flash-image" }];
+  globalThis.fetch = async (url) => String(url) === "https://pi.dev/api/models"
+    ? Response.json({ custom: { canvas: { type: "chat", input: ["text"] } } }) : Response.json({ data });
+  const config = { baseURL: inputs.baseURL, key: "image-key", icon: "/icon.svg", catalogCacheHours: 0 };
+  const hooks = await plugin.server(client, { providers: { custom: config } });
+  const cfg = {}; await hooks.config(cfg);
+  assert.equal(cfg.provider.custom.npm, "@ai-sdk/openai");
+  data.push({ id: "new-model", type: "image" });
+  const models = await hooks.provider.models(cfg.provider.custom);
+  for (const id of ["canvas", "art", "openai/gpt-image-2", "new-model"]) {
+    assert.equal(models[id].api.npm, "@ai-sdk/openai-compatible");
+    assert.deepEqual(models[id].capabilities.output, { image: true });
+  }
+  assert.equal(models.vision.api.npm, "@ai-sdk/openai");
+  assert.deepEqual(models.vision.capabilities.output, { text: true, image: true });
+  assert.equal(models["gemini-flash-image"].api.npm, "@ai-sdk/openai");
+});
+
+test("manual output overrides image ID inference; image aliases use the upstream ID", async () => {
+  const models = { art: { id: "dall-e-3" }, "gpt-image-1": { modalities: { output: ["text"] } } };
+  const base = { baseURL: inputs.baseURL, key: "image-key", icon: "/icon.svg", models };
+  const hooks = await plugin.server(client, { providers: { mixed: base } });
+  const cfg = {}; await hooks.config(cfg);
+  const declared = cfg.provider.mixed.models;
+  assert.equal(declared.art.id, "dall-e-3");
+  assert.deepEqual(declared.art.modalities.output, ["image"]);
+  assert.equal(declared["gpt-image-1"].provider, undefined);
+  assert.throws(() => providerSettings({ ...base, models: { art: { modalities: { output: "image" } } } }, "mixed"), /modalities.output/);
+});
+
+test("image edits retain multipart bytes, query and headers across Chat upstream fallback", async (t) => {
+  const stateDir = await mkdtemp(join(tmpdir(), "magpie-edits-"));
+  const original = globalThis.fetch, seen = [];
+  t.after(async () => { globalThis.fetch = original; await rm(stateDir, { recursive: true, force: true }); });
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), headers: init.headers, bytes: Buffer.from(init.body) });
+    return seen.length === 1 ? new Response(null, { status: 503 }) : Response.json({ data: [{ b64_json: "AQI=" }] });
+  };
+  const config = { protocol: "chat", baseURL: [inputs.baseURL, "https://b.example/api/v1"], key: "edit-key",
+    models: ["gpt-image-1"], stateDir, maxMessages: 1, maxRequests: 1 };
+  const hooks = await plugin.server(client, { providers: { edits: config } });
+  const loader = await hooks.auth.loader();
+  const form = new FormData();
+  form.set("model", "gpt-image-1");
+  form.set("image", new Blob([Uint8Array.of(0, 255, 128, 1)], { type: "image/png" }), "input.png");
+  const req = new Request(inputs.baseURL + "images/edits?version=1", { method: "POST", body: form });
+  const bytes = Buffer.from(await req.clone().arrayBuffer());
+  const response = await loader.fetch(req);
+  assert.equal((await response.json()).data[0].b64_json, "AQI=");
+  assert.deepEqual(seen.map((entry) => entry.url), [inputs.baseURL + "images/edits?version=1", "https://b.example/api/v1/images/edits?version=1"]);
+  for (const entry of seen) {
+    assert.equal(entry.headers.get("authorization"), "Bearer edit-key");
+    assert.equal(entry.headers.get("content-type"), req.headers.get("content-type"));
+    assert.deepEqual(entry.bytes, bytes);
+  }
+  assert.equal((await loader.fetch(inputs.baseURL + "images/generations")).status, 405);
+  assert.equal((await loader.fetch(inputs.baseURL + "images/other", { method: "POST" })).status, 400);
+  assert.equal(seen.length, 2);
+});
+
 test("optional alpha search registers the provider's native searches capability only when enabled", async () => {
   const base = { baseURL: inputs.baseURL, key: "configured-key", models: ["test"] };
   for (const enableAlphaSearch of [undefined, false, true]) {

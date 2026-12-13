@@ -126,6 +126,7 @@ magpie models
 - `enableAlphaSearch`：设为 `true` 时启用 Codex 原生的 `/alpha/search` 端点；默认 `false`，仅支持 Responses 协议。上游须实现原生接口。
 - `enableSearch`：设为 `true` 时启用联网搜索支持；默认 `false`，支持 Responses 和 Anthropic Messages 协议。对于 Responses，与 `enableAlphaSearch` 效果相同；对于 Anthropic，声明搜索能力，实际搜索通过工具调用实现。
 - `models`：模型列表和别名。省略时每个 key/pool 分别从上游获取。手动模型对象可设置 `keys: "alpha"` 或 `keys: ["alpha", "pool1"]`，只在指定 key/pool 账号显示；省略 `keys` 则所有账号可用。
+- 生图模型：`responses` 和 `chat` 供应商可同时提供文本模型和 OpenAI Images API。自动发现读取 `/models` 的 `kind: "image"`、`type: "image"` 或输出模态；只提供 ID 时按 `gpt-image-*`、`dall-e-*` 等常见名称识别。自定义模型可在配置页“输出模态”只选 `image`，或设置 `"modalities": { "output": ["image"] }`。重新加载插件，在 Magpie「设置 → 模型 → 生图模型」中选择。`POST /images/generations` 和 `POST /images/edits` 沿用供应商的认证、回退和 `timeoutMs`，不参与会话压缩和计数。
 - `responses.enabled`：默认 `true`；设为 `false` 时跳过 Responses 原生 trigger 和 `/responses/compact` 两种压缩方法。仅适用于 Responses 协议。
 - `summary.enabled`：默认 `true`；设为 `false` 时跳过摘要阶段。
 - `enablePack`：默认 `true`；设为 `false` 时跳过打包阶段。压缩链按 Responses 原生压缩 → Summary → Pack 顺序尝试；所有阶段都禁用或不可用/失败时，请求以 `compaction_failed` 错误结束。
@@ -402,6 +403,8 @@ npm test
 
 ```sh
 npm run test:integration
+# 仅验证同一供应商的生图和文本模型（真实 Magpie + Bun）
+npm run test:integration -- --images-only
 # 仅验证同供应商多地址/密钥 fallback（真实 Magpie + Bun）
 npm run test:integration -- --fallback-only
 # 仅验证供应商签到（星驰预设 / 独立 credential / 自定义代码 / 安全错误）
