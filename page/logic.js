@@ -122,7 +122,7 @@
       || checkin.credentials.some((value) => typeof value !== "string" || !value.trim()))) add("checkin.credentials", "旧版签到凭据必须是非空字符串数组");
     if (checkin.refreshToken !== undefined && typeof checkin.refreshToken !== "string") add("checkin.refreshToken", "必须是字符串");
     if (checkin.type === "preset") {
-      if ((!partial || checkin.preset !== undefined) && !["xingchi", "omniai", "apikey-casa", "agentrouter", "agentrouter-account", "zenshi"].includes(checkin.preset)) add("checkin.preset", "必须是 xingchi、omniai、apikey-casa、agentrouter、agentrouter-account 或 zenshi");
+      if ((!partial || checkin.preset !== undefined) && !["xingchi", "omniai", "chatflowsai", "apikey-casa", "agentrouter", "agentrouter-account", "zenshi"].includes(checkin.preset)) add("checkin.preset", "必须是 xingchi、omniai、chatflowsai、apikey-casa、agentrouter、agentrouter-account 或 zenshi");
       // Preset credentials are bound to each API key via its cred field.
     } else if (!partial || ["module", "code", "upload"].includes(checkin.type)) {
       if ((!partial || checkin.source !== undefined) && (typeof checkin.source !== "string" || !checkin.source.trim())) add("checkin.source", "必须是非空字符串");

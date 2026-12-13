@@ -331,12 +331,13 @@
 
   // ---------- 账号凭据：随签到预设与余额方式切换填写方式 ----------
   const PRESETS = [
-    ["xingchi", "Xingchi（签到+抽奖+盲盒）"], ["omniai", "OmniAI（refresh token 签到）"], ["apikey-casa", "apikey.casa（每日签到）"],
+    ["xingchi", "Xingchi（签到+抽奖+盲盒）"], ["omniai", "OmniAI（refresh token 签到）"], ["chatflowsai", "ChatflowsAI（refresh token 签到）"], ["apikey-casa", "apikey.casa（每日签到）"],
     ["agentrouter", "AgentRouter（GitHub OAuth 签到）"], ["agentrouter-account", "AgentRouter（账号登录签到）"], ["zenshi", "Zenshi（网页 Cookie 每日签到）"],
   ];
   const CRED_SPECS = {
     xingchi: { mode: "token", name: "网页 refresh token", placeholder: "Xingchi 网页 refresh token" },
     omniai: { mode: "token", name: "网页 refresh token", placeholder: "OmniAI 网页 refresh token" },
+    chatflowsai: { mode: "token", name: "网页 refresh token", placeholder: "ChatflowsAI 网页 refresh token" },
     "apikey-casa": { mode: "token", name: "网页 refresh token", placeholder: "apikey.casa 网页 refresh token" },
     agentrouter: { mode: "token", name: "GitHub 登录 Cookie", placeholder: "含 user_session 或 __Host-user_session_same_site 的 Cookie" },
     "agentrouter-account": { mode: "login", name: "站点登录账号和口令" },
@@ -614,6 +615,7 @@
       !["", "disabled", "preset", "custom"].includes(mode) ? h("option", { value: mode ?? "invalid", selected: true }, "无效配置，请选择方式") : null);
     const active = isObj(effective), preset = effective?.type === "preset", custom = customOrLegacy(effective), code = effective?.type === "code";
     const omniai = preset && effective.preset === "omniai";
+    const chatflowsai = preset && effective.preset === "chatflowsai";
     const apikeyCasa = preset && effective.preset === "apikey-casa";
     const agentrouter = preset && effective.preset === "agentrouter";
     const agentrouterAccount = preset && effective.preset === "agentrouter-account";
@@ -650,6 +652,7 @@
         hint: agentrouter ? "AgentRouter 在 GitHub 登录时发放每日奖励，没有独立签到接口。对应 API key 对象的 cred 填 GitHub 登录 Cookie（需包含 user_session 或 __Host-user_session_same_site），只发往 github.com；不校验 GitHub 账号与当前 AgentRouter 账号是否一致。Base URL 必须为 HTTPS 站点根或 /v1。"
           : agentrouterAccount ? "AgentRouter 账号凭据登录也会发放每日奖励。对应 API key 对象的 cred 填 JSON 对象 {\"username\":\"邮箱或用户名\",\"secret\":\"站点登录口令\"}；仅向同源 /api/user/login 发起登录。Turnstile 开启时此自动登录预设不可用。"
           : omniai ? "OmniAI 每日签到：对应 API key 对象的 cred 填网页 refresh token；首次换取 access token 后持久化，过期自动续期。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
+            : chatflowsai ? "ChatflowsAI 每日签到：对应 API key 对象的 cred 填网页 refresh token；首次换取 access token 后持久化，过期自动续期。使用 ChatflowsAI 的 /api/v1/auth/refresh、/api/checkin/status 和 /api/checkin 接口，仅访问首个 Base URL 的同源面板；refresh token 失效需手动更新。"
             : zenshi ? "Zenshi 每日签到和点数宝箱：对应 API key 对象的 cred 填 zenshi_session 网页 Cookie；仅访问固定 Zenshi 官方站点，先确认账户与签到状态，再提交一次并回读确认；随后最多开启 20 次免费宝箱机会。不购买机会；使用北京时间日界限的本地防重标记；不支持 API Key 登录。"
               : apikeyCasa ? "apikey.casa 每日签到：对应 API key 对象的 cred 填网页 refresh token；首次换取 access token 后持久化，收到明确 401 时刷新并重试一次。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
               : "使用首个 Base URL 的同源面板 API 完成当日签到及有限次数的抽奖、开盲盒；对应 API key 对象的 cred 填网页 refresh token，首次签到获取 access token。轮换后的令牌保存在私有签到状态，不回写原始配置；refresh token 失效需手动更新。" },

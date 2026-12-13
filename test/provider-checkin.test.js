@@ -61,7 +61,7 @@ test("presets and independent credentials validate without executing code", asyn
     { ...code("return {};"), credentials: [] }, { ...code("return {};"), credentials: ["valid", " "] },
     { ...code("return {};"), credentials: "not-an-array" }])
     assert.throws(() => providerSettings({ ...base, checkin }, base.id), /checkin/);
-  for (const checkin of [{ type: "preset", preset: "xingchi" }, { type: "preset", preset: "omniai" },
+  for (const checkin of [{ type: "preset", preset: "xingchi" }, { type: "preset", preset: "omniai" }, { type: "preset", preset: "chatflowsai" },
     { type: "preset", preset: "zenshi" }, { type: "preset", preset: "apikey-casa" },
     { type: "preset", preset: "agentrouter-account" }, { ...code("return {};") },
     { type: "module", source: "./unused.mjs" }])

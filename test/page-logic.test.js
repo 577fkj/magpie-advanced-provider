@@ -140,6 +140,7 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
     { type: "module", source: "./checkin.mjs", timeoutMs: 15000 },
     { type: "preset", preset: "xingchi" },
     { type: "preset", preset: "omniai" },
+    { type: "preset", preset: "chatflowsai" },
     { type: "preset", preset: "apikey-casa" },
     { type: "preset", preset: "agentrouter" },
     { type: "preset", preset: "agentrouter-account" },
