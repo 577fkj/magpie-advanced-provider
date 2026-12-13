@@ -624,7 +624,7 @@ test("all failed compaction methods return explicit sanitized errors without inf
   const f = await fixture(t, { enablePack: false });
   f.failCompaction(); f.failCompactEndpoint(); f.failSummary("summary unavailable; Bearer tenant-a; sk-test-secret");
   const opts = { headers: { "session-id": "failed-session" } };
-  const response = await f.request({ input: loopHistory(), prompt_cache_key: "failed-session", store: false }, opts);
+  const response = await f.request({ input: loopHistory(), prompt_cache_key: "failed-session", store: false, stream: true }, opts);
   assert.equal(response.status, 422);
   const text = await response.text(), { error } = JSON.parse(text);
   assert.equal(error.code, "compaction_failed");
@@ -806,6 +806,54 @@ for (const stage of ["native", "compact", "summary"]) for (const stalled of [fal
   });
 }
 
+for (const stage of ["native", "summary"]) {
+  test(`${stage} finishes at a split terminal SSE frame even when HTTP stays open`, async (t) => {
+    let cancelled = false;
+    const f = await fixture(t, { maxMessages: 8, enablePack: false,
+      responses: { enabled: stage === "native", timeoutMs: 200 }, summary: { enabled: stage === "summary", timeoutMs: 200 } }, (url, init) => {
+      const current = internalStage(url, JSON.parse(init.body));
+      if (!current) return fetch(url, init);
+      assert.equal(current, stage);
+      const terminal = internalParts(stage, [0])[0].text.replaceAll("\n", "\r\n");
+      return timedUpstream([{ text: terminal.slice(0, -1) }, { text: "\n" }, { gap: 10000, text: "" }],
+        { type: "application/json", onCancel: () => { cancelled = true; } });
+    });
+    await f.turn({ input: loopHistory() });
+    assert.equal(cancelled, true);
+    assert.equal(f.calls.length, 1);
+  });
+}
+
+test("silent compression attempts each start a fresh request idle window", async (t) => {
+  const stages = [];
+  const f = await fixture(t, { maxMessages: 8, enablePack: false, stateful: { timeoutMs: 210 },
+    responses: { timeoutMs: 140 }, summary: { timeoutMs: 140 } }, (url, init) => {
+    const stage = internalStage(url, JSON.parse(init.body));
+    if (!stage) return fetch(url, init);
+    stages.push(stage);
+    if (stage !== "summary") return new Promise(() => {});
+    return timedUpstream(internalParts(stage, [0]));
+  });
+  await f.turn({ input: loopHistory() });
+  assert.deepEqual(stages, ["native", "compact", "summary"]);
+});
+
+test("request timeout stops compaction without reporting unattempted methods or packing", async (t) => {
+  const stages = [];
+  const f = await fixture(t, { maxMessages: 8, diagnostics: true, stateful: { timeoutMs: 120 } }, (url, init) => {
+    stages.push(internalStage(url, JSON.parse(init.body)));
+    return new Promise(() => {});
+  });
+  const response = await f.request({ input: loopHistory() });
+  assert.equal(response.status, 502);
+  assert.equal((await response.json()).error.code, "session_transport_error");
+  assert.deepEqual(stages, ["native"]);
+  const events = (await readFile(join(f.root, "diagnostics.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
+  const attempts = events.filter((event) => event.event === "compaction_attempt_failed");
+  assert.deepEqual(attempts.map((event) => [event.method, event.reason]), [["compaction_trigger", "request_timeout"]]);
+  assert.ok(attempts[0].durationMs > 0 && attempts[0].elapsedMs >= attempts[0].durationMs);
+});
+
 test("top-level streaming timeout renews for each upstream event", async (t) => {
   const reply = { id: "resp_long_stream", status: "completed", output: [] };
   const f = await fixture(t, { stateful: { timeoutMs: 100 } }, () => timedUpstream([
@@ -883,6 +931,47 @@ for (const stage of ["native", "summary"]) {
   });
 }
 
+test("silent summary sends periodic empty deltas without renewing its deadline", { timeout: 5000 }, async (t) => {
+  const started = Promise.withResolvers();
+  const f = await fixture(t, { maxMessages: 8, responses: { enabled: false }, enablePack: false,
+    summary: { timeoutMs: 35000 } }, (_url, init) => {
+    started.resolve(init.signal);
+    return new Promise(() => {});
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const result = f.request({ input: loopHistory(), stream: true });
+  const signal = await started.promise;
+  t.mock.timers.tick(15000);
+  const reader = (await result).body.getReader();
+  const next = async () => streamEvents(new TextDecoder().decode((await reader.read()).value)).at(-1);
+  assert.equal((await next()).delta, "");
+  await new Promise(setImmediate);
+  t.mock.timers.tick(15000);
+  assert.equal((await next()).delta, "");
+  t.mock.timers.tick(5000);
+  assert.equal(signal.aborted, true);
+  assert.equal((await next()).code, "compaction_failed");
+  assert.equal((await reader.read()).done, true);
+});
+
+test("a prefixed Responses stream ends with a sanitized SSE error on inference rejection", async (t) => {
+  const f = await fixture(t, { maxMessages: 8, compactionNotice: true, diagnostics: true }, (url, init) => {
+    if (internalStage(url, JSON.parse(init.body))) return fetch(url, init);
+    return Response.json({ error: { code: "private-upstream-code", message: "Bad gateway: Bearer tenant-a" } }, { status: 502 });
+  });
+  const response = await f.request({ input: loopHistory(), stream: true });
+  const text = await response.text(), events = streamEvents(text), failure = events.at(-1);
+  assert.match(text, /event: error\ndata: .*\n\n$/);
+  assert.doesNotMatch(text, /tenant-a|response\.completed/);
+  assert.equal(failure.type, "error");
+  assert.equal(failure.code, "private-upstream-code");
+  assert.equal(failure.status, 502);
+  assert.match(failure.message, /Bad gateway/);
+  assert.deepEqual(events.map((event) => event.sequence_number), events.map((_, index) => index));
+  const log = await readFile(join(f.root, "diagnostics.jsonl"), "utf8");
+  assert.doesNotMatch(log, /tenant-a|Bad gateway|private-upstream-code/);
+});
+
 test("empty client progress cannot extend a stalled internal upstream deadline", async (t) => {
   let cancelled = false;
   const f = await fixture(t, { maxMessages: 8, enablePack: false, stateful: { timeoutMs: 0 }, responses: { timeoutMs: 120 } }, (url, init) => {
@@ -893,7 +982,11 @@ test("empty client progress cannot extend a stalled internal upstream deadline",
   const response = await f.request({ input: loopHistory(), stream: true });
   const reader = response.body.getReader();
   assert.equal(streamEvents(new TextDecoder().decode((await reader.read()).value)).find((event) => event.type === "response.output_text.delta").delta, "");
-  await assert.rejects(async () => { while (!(await reader.read()).done) {} });
+  const failure = streamEvents(new TextDecoder().decode((await reader.read()).value)).at(-1);
+  assert.equal(failure.type, "error");
+  assert.equal(failure.code, "compaction_failed");
+  assert.equal(failure.attempts[0].code, "TimeoutError");
+  assert.equal((await reader.read()).done, true);
   assert.equal(cancelled, true);
 });
 

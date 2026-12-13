@@ -122,7 +122,10 @@ const upstream = createServer(async (req, res) => {
     if (rejectTrigger) { res.writeHead(503).end(JSON.stringify({ error: { message: "trigger unavailable" } })); return; }
     assert.equal(body.stream, true);
     res.setHeader("content-type", "text/event-stream");
-    res.end(`data: ${JSON.stringify({ type: "response.completed", response: { id: "resp_compact", object: "response", status: "completed", output: [{ type: "compaction", id: "cmp_local", encrypted_content: "local-opaque-context" }] } })}\n\n`); return;
+    res.write(`data: ${JSON.stringify({ type: "response.completed", response: { id: "resp_compact", object: "response", status: "completed", output: [{ type: "compaction", id: "cmp_local", encrypted_content: "local-opaque-context" }] } })}\n\n`);
+    // Hold the first HTTP stream open: the terminal event must suffice for inference.
+    if (compactCalls !== 1) res.end();
+    return;
   }
   if (body.input?.[0]?.role === "system" && body.input[0].content?.startsWith("Summarize the historical conversation for continuation.")) {
     compactionAttempts.push("summary");
@@ -402,7 +405,7 @@ async function testSessions() {
   await startGateway();
   const native = JSON.parse(await request("responses", { model: "session/test", input: messages, stream: false, instructions: "keep system" }));
   assert.equal(native.output.flatMap((item) => item.content ?? []).map((part) => part.text ?? "").join(""), "native reply");
-  assert.equal(compactCalls, 1, logs);
+  assert.deepEqual(compactionAttempts, ["trigger"], "Held-open completed SSE must not trigger a fallback");
   assert.equal(upstreamRequests.at(-1).input[0].type, "compaction");
   assert.ok(upstreamRequests.at(-1).input.length <= 4);
   assert.equal(upstreamRequests.at(-1).instructions, "keep system");
@@ -586,12 +589,13 @@ async function testSessions() {
     anthropic_upstream: { protocol: "anthropic", baseURL: `${upstreamURL}/v1`, key: "configured-anthropic-key", models: ["anthropic-test"], maxMessages: 6, enablePack: true, compactionNotice: true },
   } };
   await command(["plugin", "options", resolve("."), JSON.stringify(multi)]);
+  // Provider capability metadata comes from the running plugin host.
+  await startGateway();
   const multiple = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(multiple.loaded.find((p) => p.spec === resolve(".")).provides.sort(), ["anthropic_upstream", "chat_upstream", "compact_a", "compact_b"]);
   assert.equal(multiple.providers.find((provider) => provider.id === "compact_a")?.searches, true, "Magpie must register the provider as supporting native search");
   assert.notEqual(multiple.providers.find((provider) => provider.id === "compact_b")?.searches, true);
   assert.ok(modelCredentials.includes("Bearer configured-key-b"), "omitted models fetched during plugin startup");
-  await startGateway();
   const searchBody = { id: "native-search-session", model: "compact_a/test", input: [{ role: "user", content: "Find the latest release" }],
     commands: { search_query: [{ q: "current release" }], open: [{ ref_id: "https://example.com", lineno: 12 }] },
     settings: { external_web_access: true }, max_output_tokens: 2500 };
@@ -868,7 +872,12 @@ async function testFallback() {
   fallbackStart = fallbackAttempts.length;
   const discoveredReply = await request("responses", { model: "fallback_discovery/test", input: "discovery and inference share routing state", store: false, stream: false });
   assert.match(discoveredReply, /fallback reply/);
-  assertFallbackAttempts(fallbackStart, [initialPairs[3]]);
+  // A background model refresh can overlap inference even after gateway readiness.
+  const attempts = fallbackAttempts.slice(fallbackStart);
+  assert.deepEqual(attempts.filter((a) => a.method !== "GET"), [{ pair: initialPairs[3], method: "POST", path: "/v1/responses" }]);
+  for (const attempt of attempts.filter((a) => a.method === "GET")) {
+    assert.deepEqual(attempt, { pair: initialPairs[3], method: "GET", path: "/v1/models" });
+  }
   await stopGateway();
 
   // Explicit sessions keep their own successful key even when another session

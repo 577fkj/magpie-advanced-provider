@@ -180,7 +180,12 @@ for (const protocol of ["chat", "anthropic"]) {
   test(`${protocol}: notice streams retain compaction after rejection or upstream EOF`, async (t) => {
     const f = await fixture(t, protocol, { compactionNotice: true });
     f.controls.reject = true;
-    assert.match(await (await f.request({ messages: history(), stream: true })).text(), /Inference rejected/);
+    const rejected = await (await f.request({ messages: history(), stream: true })).text();
+    const frame = rejected.trim().split(/\r?\n\r?\n/).at(-1);
+    assert.match(frame, protocol === "chat" ? /^data: / : /^event: error\ndata: /);
+    const { error } = JSON.parse(frame.split("data: ")[1]);
+    assert.equal(error.message, "Inference rejected");
+    assert.equal(error.status, 400);
     f.controls.reject = false; f.controls.truncate = true;
     const truncated = await (await f.request({ messages: history(), stream: true })).text();
     assert.doesNotMatch(truncated, protocol === "chat" ? /\[DONE\]/ : /message_stop/);
