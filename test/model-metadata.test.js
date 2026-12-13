@@ -67,7 +67,7 @@ test("catalog failures degrade to defaults and retry after the short failure cac
   assert.deepEqual(await load(), {}); assert.deepEqual(await load(), {}); assert.equal(calls, 1);
   now += 60001;
   assert.deepEqual(await load(), catalog); assert.equal(calls, 2);
-  now += 3600001;
+  now += 86400001;
   await load(); assert.equal(calls, 3);
   for (const response of [new Response("secret", { status: 503 }), new Response("invalid JSON"), Response.json([]), Response.json(null)]) {
     assert.deepEqual(await createCatalogLoader(async () => response)(), {});
@@ -113,5 +113,5 @@ test("array and discovered models expose the same native metadata while object c
   assert.equal(cfg.provider.custom.models.alias.reasoning, false);
   const given = { alias: { sentinel: true } };
   assert.equal(await hooks.provider.models({ models: given }), given);
-  assert.equal(publicCalls, 1); assert.equal(upstreamCalls, 3);
+  assert.equal(publicCalls, 1); assert.equal(upstreamCalls, 6);
 });

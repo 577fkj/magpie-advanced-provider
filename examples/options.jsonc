@@ -10,6 +10,7 @@
     // "maxMessages": 80,
     // "compactionTargetRatio": 0.5,
     // "timeoutMs": 120000,
+    // "catalogCacheHours": 24, // Pi catalog 缓存时长，默认 24 小时；0 表示每次请求时刷新
     // "enablePack": true
   },
   // 可选：按用途复用配置片段。provider.templates 中从左到右依次覆盖；provider 自身配置优先级最高。

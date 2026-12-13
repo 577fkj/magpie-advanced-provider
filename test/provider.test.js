@@ -355,7 +355,7 @@ test("invalid multi-provider configuration is rejected before credential writes"
   assert.equal((await Provider02(input, { providers: { off: { enabled: false }, on: good } })).auth.provider, "on");
 });
 
-test("omitted models are discovered at startup with configured key and headers, then cached", async (t) => {
+test("omitted models are discovered at startup and refreshed when Magpie requests models", async (t) => {
   clearFaviconCache(); // Clear cache before test
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
@@ -381,7 +381,7 @@ test("omitted models are discovered at startup with configured key and headers, 
   assert.deepEqual(Object.keys(cfg.provider.autocompact.models), ["a", "b"]);
   const models = await hooks.provider.models({ models: {} });
   assert.equal(models.a.api.url, "https://example.com/v1");
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
 });
 
 
