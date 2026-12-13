@@ -62,6 +62,7 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, contextWindowPrompt: "  " }),
     wrap({ ...base, templates: ["missing"] }),
     wrap({ ...base, diagnostics: "yes" }),
+    ...[0, 1, 1.5, 8760, 8761, "24"].map((diagnosticsRetentionHours) => wrap({ ...base, diagnosticsRetentionHours })),
     wrap({ ...base, responses: { enabled: "no" } }),
   ];
   for (const options of cases) {

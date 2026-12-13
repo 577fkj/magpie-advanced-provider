@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, readFile, readdir, mkdir, copyFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, readdir, mkdir, copyFile, writeFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -589,6 +589,12 @@ async function testSessions() {
     anthropic_upstream: { protocol: "anthropic", baseURL: `${upstreamURL}/v1`, key: "configured-anthropic-key", models: ["anthropic-test"], maxMessages: 6, enablePack: true, compactionNotice: true },
   } };
   await command(["plugin", "options", resolve("."), JSON.stringify(multi)]);
+  const diagnosticsDir = join(sandbox, ".state", "magpie-autocompact", "compact_a");
+  const diagnosticsPath = join(diagnosticsDir, "diagnostics.jsonl");
+  await mkdir(diagnosticsDir, { recursive: true });
+  await writeFile(diagnosticsPath, [1, 25].map((hours) => JSON.stringify({
+    time: new Date(Date.now() - hours * 3600000).toISOString(), event: `seed_${hours}h`,
+  })).join("\n") + "\n");
   // Provider capability metadata comes from the running plugin host.
   await startGateway();
   const multiple = JSON.parse(await command(["plugin", "list", "--json"]));
@@ -614,8 +620,10 @@ async function testSessions() {
   }
   const noticeReply = await request("responses", { model: "compact_a/test", input: messages, stream: false });
   assert.match(noticeReply, /上下文已压缩/); assert.match(noticeReply, /native reply/);
-  const diagnosticsText = await readFile(join(sandbox, ".state", "magpie-autocompact", "compact_a", "diagnostics.jsonl"), "utf8");
+  const diagnosticsText = await readFile(diagnosticsPath, "utf8");
   const diagnostics = diagnosticsText.trim().split("\n").map((line) => JSON.parse(line));
+  assert.ok(diagnostics.some((event) => event.event === "seed_1h"));
+  assert.ok(!diagnostics.some((event) => event.event === "seed_25h"));
   assert.ok(diagnostics.some((event) => event.event === "planning" && event.compressionRequired));
   assert.ok(diagnostics.some((event) => event.event === "compaction_completed"));
   assert.doesNotMatch(diagnosticsText, /configured-key-a|native reply/);

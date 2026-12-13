@@ -284,6 +284,7 @@
     if (cfg.protocol !== undefined && !PROTOCOLS.includes(cfg.protocol)) add("protocol", "必须是 responses、chat 或 anthropic");
     int("maxMessages", cfg.maxMessages, { min: 0, max: 100000 });
     int("maxRequests", cfg.maxRequests, { min: 0, max: 100000 });
+    int("diagnosticsRetentionHours", cfg.diagnosticsRetentionHours, { min: 1, max: 8760, zero: false });
     int("timeoutMs", cfg.timeoutMs, { min: 100 });
     ratio("compactionTargetRatio", cfg.compactionTargetRatio);
     ratio("maxRetainedRatio", cfg.maxRetainedRatio);

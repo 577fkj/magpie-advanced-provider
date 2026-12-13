@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createSessionTransport } from "../lib/session-transport.js";
@@ -846,12 +846,24 @@ test("request timeout stops compaction without reporting unattempted methods or 
   });
   const response = await f.request({ input: loopHistory() });
   assert.equal(response.status, 502);
-  assert.equal((await response.json()).error.code, "session_transport_error");
+  const error = (await response.json()).error;
+  assert.equal(error.code, "session_transport_error");
+  assert.equal(error.reason, "TIMEOUT");
   assert.deepEqual(stages, ["native"]);
   const events = (await readFile(join(f.root, "diagnostics.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
   const attempts = events.filter((event) => event.event === "compaction_attempt_failed");
   assert.deepEqual(attempts.map((event) => [event.method, event.reason]), [["compaction_trigger", "request_timeout"]]);
   assert.ok(attempts[0].durationMs > 0 && attempts[0].elapsedMs >= attempts[0].durationMs);
+});
+
+test("a client that cancels a pending request is reported as cancelled, not as an upstream failure", async (t) => {
+  const f = await fixture(t, {}, () => new Promise(() => {}));
+  const controller = new AbortController();
+  const pending = f.request({ input: "hello" }, { signal: controller.signal });
+  controller.abort();
+  const error = (await (await pending).json()).error;
+  assert.equal(error.code, "session_transport_error");
+  assert.equal(error.reason, "CANCELLED");
 });
 
 test("top-level streaming timeout renews for each upstream event", async (t) => {
@@ -1214,10 +1226,44 @@ test("diagnostic logging is disabled by default", async (t) => {
   await assert.rejects(readFile(join(f.root, "diagnostics.jsonl"), "utf8"), { code: "ENOENT" });
 });
 
-test("enabling diagnostics does not invalidate history cache keys", () => {
+test("diagnostics prunes entries older than 24 hours while preserving recent and concurrent writes", async (t) => {
+  const now = Date.UTC(2026, 0, 2, 12), hour = 3600000;
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const f = await fixture(t, { diagnostics: true });
+  const path = join(f.root, "diagnostics.jsonl");
+  const event = (name, hoursAgo) => JSON.stringify({ time: new Date(now - hoursAgo * hour).toISOString(), event: name });
+  await writeFile(path, [event("recent", 23), event("expired", 25), "{truncated"].join("\n"));
+  const second = await f.secondOwner();
+  try {
+    const [, response] = await Promise.all([f.turn({ input: "first", store: false }),
+      second.fetch("limited", f.upstreamURL, { method: "POST", headers: { authorization: "Bearer tenant-a", "content-type": "application/json" },
+        body: JSON.stringify({ model: "test", input: "second", store: false }) })]);
+    assert.equal(response.status, 200, await response.text());
+    const events = (await readFile(path, "utf8")).trim().split("\n").map(JSON.parse);
+    assert.equal(events[0].event, "recent");
+    assert.equal(events.some((entry) => entry.event === "expired"), false);
+    assert.equal(new Set(events.filter((entry) => entry.event === "inference_completed").map((entry) => entry.requestId)).size, 2);
+  } finally { await second.close(); }
+});
+
+test("diagnostics cleans up again on new writes after the configured retention window", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 2, 12) });
+  const f = await fixture(t, { diagnostics: true, diagnosticsRetentionHours: 1 });
+  const path = join(f.root, "diagnostics.jsonl");
+  const readEvents = async () => (await readFile(path, "utf8")).trim().split("\n").map(JSON.parse);
+  await f.turn({ input: "first", store: false });
+  const firstId = (await readEvents()).find((entry) => entry.event === "inference_completed").requestId;
+  t.mock.timers.tick(61 * 60000);
+  await f.turn({ input: "second", store: false });
+  const events = await readEvents();
+  assert.equal(events.some((entry) => entry.requestId === firstId), false);
+  assert.ok(events.some((entry) => entry.event === "inference_completed"));
+});
+
+test("diagnostic settings do not invalidate history cache keys", () => {
   const input = loopHistory();
   assert.deepEqual(historyPrefixKeys({ model: "test" }, input, { maxMessages: 8 }),
-    historyPrefixKeys({ model: "test" }, input, { maxMessages: 8, diagnostics: true }));
+    historyPrefixKeys({ model: "test" }, input, { maxMessages: 8, diagnostics: true, diagnosticsRetentionHours: 2 }));
 });
 
 test("compaction notice continues tool calls through repeated native compaction", async (t) => {

@@ -766,6 +766,7 @@
       ] },
       { title: "诊断与存储", desc: "诊断日志与对话状态目录。", collapsed: true, fields: [
         B(["diagnostics"], "诊断日志", "记录结构与压缩结果到 diagnostics.jsonl，不含正文和凭据。", { def: false }),
+        { type: "int", path: ["diagnosticsRetentionHours"], label: "诊断日志保留时长（小时）", min: 1, max: 8760, def: 24, hint: "写入日志时自动清理过期记录，默认保留 24 小时。" },
         { type: "text", path: ["stateDir"], label: "状态目录", wide: true, hint: "存放对话状态，每个供应商需使用独立目录；留空使用默认位置。" },
       ] },
     ];

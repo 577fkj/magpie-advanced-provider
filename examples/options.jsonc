@@ -102,8 +102,10 @@
       "compactionNotice": false,
 
       // 可选诊断日志：记录输入项结构、缓存命中、压缩结果、耗时和失败类别，不记录正文或凭据。
-      // 输出到 stateDir/diagnostics.jsonl，默认关闭；启用后持续追加。
+      // 输出到 stateDir/diagnostics.jsonl，默认关闭；启用后写入时自动清理过期记录。
       "diagnostics": false,
+      // 默认保留 24 小时；可设为 1–8760 的整数。
+      // "diagnosticsRetentionHours": 24,
 
       // 与压缩独立：省略或 0 表示永不更换 session ID。
       // 例如改为 80：前 80 次成功推理保持 ID，下一次推理前尝试轮换。

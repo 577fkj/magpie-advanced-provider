@@ -438,15 +438,24 @@ test("model discovery retries failures with configured credentials and ignores s
   assert.equal(calls, 2);
 });
 
-test("failed startup discovery preserves registration and explicit empty models are invalid", async (t) => {
+test("failed startup discovery preserves registration, reports the failure reason, and rejects explicit empty models", async (t) => {
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
-  globalThis.fetch = async () => Response.json({ data: [] });
+  let reply = async () => Response.json({ data: [] });
+  globalThis.fetch = async () => reply();
   const config = { baseURL: "https://example.com/v1", maxTurns: 3, key: "key" };
   const hooks = await plugin.server({ client: { auth: { set: async () => {} } } }, { providers: { autocompact: config } });
   const cfg = {};
-  await assert.rejects(hooks.config(cfg), /未返回有效模型列表/);
+  await assert.rejects(hooks.config(cfg), /至少填写一个模型/);
   assert.ok(cfg.provider.autocompact);
+  // A dropped connection names its network code, never the upstream's message.
+  reply = async () => { throw Object.assign(new Error("fetch failed"), { cause: Object.assign(new Error("secret host detail"), { code: "ECONNRESET" }) }); };
+  await assert.rejects(hooks.provider.models({ models: {} }), (error) => {
+    assert.equal(error.message, "autocompact: 获取 /models 失败（ECONNRESET），请检查上游连接或手动配置 models");
+    return true;
+  });
+  reply = async () => new Response("<html>upstream down</html>", { status: 200 });
+  await assert.rejects(hooks.provider.models({ models: {} }), /未返回有效 JSON/);
   await assert.rejects(plugin.server({}, { providers: { autocompact: { ...config, models: [] } } }), /至少填写一个模型/);
 });
 
