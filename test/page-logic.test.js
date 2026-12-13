@@ -314,6 +314,7 @@ async function loadPage(options) {
     document: { getElementById: (id) => roots[id], createElement: (tag) => new Element(tag), createTextNode: (text) => { const el = new Element("#text"); el.textContent = text; return el; } },
     magpie: { ready: Promise.resolve(), options: { get: async () => options, set: async (value) => { saved = L.clone(value); return value; } } },
   };
+  await runInNewContext(readFileSync(new URL("../page/model-editor.js", import.meta.url), "utf8"), sandbox);
   await runInNewContext(readFileSync(new URL("../page/app.js", import.meta.url), "utf8"), sandbox);
   assert.doesNotMatch(roots.status.textContent, /初始化失败/);
   const all = (root = roots.main) => [root, ...root.children.flatMap((child) => all(child))];
