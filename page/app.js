@@ -344,8 +344,8 @@
     zenshi: { mode: "token", name: "zenshi_session 网页 Cookie", placeholder: "zenshi_session=…" },
   };
   const BALANCE_SPECS = {
-    openai: { name: "OpenAI style", tag: "可选", summary: "填写 balance_key 才查询该账号余额。", hint: "留空表示该账号不获取余额；填写余额接口使用的专用令牌。" },
-    sub2api: { name: "Sub2API style", tag: "可选", summary: "填写 balance_key 才查询该账号余额。", hint: "留空表示该账号不获取余额；填写 usage 接口使用的令牌。" },
+    openai: { name: "OpenAI style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key 查询余额；仅在余额接口需要专用令牌时填写。" },
+    sub2api: { name: "Sub2API style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key（Bearer）查询 usage；仅在需要专用令牌时填写。" },
     newapi: { name: "NewAPI style", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。站点提示 New-Api-User 错误时再填写用户 ID，保存为 JSON 字符串。" },
     none: { name: "不获取", tag: "未使用", summary: "不查询余额，无需填写 balance_key。", hint: "余额查询已关闭，该值暂不使用。" },
   };
@@ -432,7 +432,7 @@
             { caption: `${label}（系统访问令牌）`, placeholder: "系统访问令牌" }),
           h("label", { class: "inline" }, `${label} 用户 ID`, h("input", { type: "text", inputmode: "numeric", pattern: "[0-9]*", value: entry?.user_id ?? "", placeholder: "可选，正整数", "aria-label": `${label} 用户 ID`, autocomplete: "off", spellcheck: "false",
             oninput(e) { writeUserId(e.target.value); touch(); } })))
-        : secretInput(label, typeof value === "string" || value === undefined ? value : JSON.stringify(value), write, { placeholder: "留空不获取余额" });
+        : secretInput(label, typeof value === "string" || value === undefined ? value : JSON.stringify(value), write, { placeholder: "留空使用 API key" });
       const warn = style === "none" ? spec.hint : entry && style !== "newapi" ? "JSON 字符串中的 user_id 仅 NewAPI style 使用。" : null;
       fill(box, bindingHead("余额令牌 balance_key", `${spec.name} · ${spec.tag}`, style === "newapi"), body,
         warn ? h("p", { class: "hint warn" }, warn) : h("p", { class: "hint" }, spec.hint),

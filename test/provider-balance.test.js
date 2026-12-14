@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import plugin from "../autocompact.provider.js";
-import { providerUsage as readProviderUsage } from "../lib/provider-balance.js";
+import { providerUsage } from "../lib/provider-balance.js";
 import { providerAccounts, providerBalanceCredentials, providerSettings } from "../lib/provider-config.js";
 import { createUpstreamFallback } from "../lib/upstream-fallback.js";
 
@@ -17,22 +17,6 @@ function mockFetch(t, implementation) {
 const windowFor = (balance) => ({ windows: [{ name: "余额", balance, aside: true }] });
 const authFor = (key) => async () => ({ type: "api", key });
 
-// These legacy fixtures assert the billing algorithms, so bind the model key as
-// an explicit balance credential. Optional-credential behavior is covered separately.
-function fixtureBalanceEntry(entry) {
-  if (typeof entry === "string") return { key: entry, balance_key: entry };
-  if (!entry || typeof entry !== "object" || Array.isArray(entry) || Object.hasOwn(entry, "balance_key")) return entry;
-  if (Object.hasOwn(entry, "keys")) return { ...entry, keys: entry.keys.map(fixtureBalanceEntry) };
-  return typeof entry.key === "string" ? { ...entry, balance_key: entry.key } : entry;
-}
-
-function providerUsage(config) {
-  if (config.balance === false || config.balance === "none" || config.balance === "newapi") return readProviderUsage(config);
-  const field = config.key !== undefined ? "key" : config.apiKey !== undefined ? "apiKey" : null;
-  if (!field) return readProviderUsage(config);
-  return readProviderUsage({ ...config, [field]: Array.isArray(config[field])
-    ? config[field].map(fixtureBalanceEntry) : fixtureBalanceEntry(config[field]) });
-}
 
 test("native usage is lazy and sums every normalized key with its own Bearer credentials", async (t) => {
   let requests = 0;
@@ -210,7 +194,8 @@ test("balance JSON strings reject invalid IDs and malformed values at every acco
   for (const key of [{ key: "model", balance_key: "" }, { keys: ["model"], balance_key: " " }, { keys: [{ key: "model", balance_key: "" }] }]) {
     assert.doesNotThrow(() => providerAccounts({ ...base, key }, base.id));
     assert.doesNotThrow(() => providerSettings({ ...base, key }, base.id));
-    assert.deepEqual(providerBalanceCredentials({ ...base, key }, base.id), []);
+    assert.deepEqual(providerBalanceCredentials({ ...base, key }, base.id), [{ key: "model" }]);
+    assert.deepEqual(providerBalanceCredentials({ ...base, balance: "newapi", key }, base.id), []);
   }
   for (const user_id of [1, " 0001 ", Number.MAX_SAFE_INTEGER, String(Number.MAX_SAFE_INTEGER)]) {
     const config = { ...base, key: { key: "model", balance_key: JSON.stringify({ key: "token", user_id }) } };
@@ -288,7 +273,8 @@ test("NewAPI keeps same-token pool identities isolated and deletes shared header
 test("NewAPI never substitutes model keys for missing balance_key", async (t) => {
   let calls = 0;
   mockFetch(t, () => { calls++; throw new Error("Model credentials must not reach site APIs"); });
-  for (const key of ["model-key", { key: "model-key" }, { id: "pool", keys: ["model-a", "model-b"] }]) {
+  for (const key of ["model-key", { key: "model-key" }, { key: "model-key", balance_key: "" }, { keys: ["model-a", "model-b"] },
+    { keys: ["model-a", { key: "model-b", balance_key: " " }], balance_key: "" }]) {
     const config = { ...base, balance: "newapi", key, headers: { "New-Api-User": "42" } };
     const hooks = await plugin(client, { providers: { billing: config } });
     assert.equal(hooks.auth.usage, undefined);
@@ -444,17 +430,32 @@ test("OpenAI and Sub2API read JSON credential keys without applying their user I
     ["/v1/dashboard/billing/usage", "Bearer balance-only-key"], ["/v1/usage", "Bearer balance-only-key"]]);
 });
 
-test("key-bound balance_key overrides only its own key in an account pool", async (t) => {
+test("OpenAI and Sub2API fall back to API keys when balance_key is absent or blank", async (t) => {
   const credentials = [];
   mockFetch(t, async (url, init) => {
-    credentials.push(init.headers.get("authorization"));
-    return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 0 });
+    credentials.push([url.pathname, init.headers.get("authorization")]);
+    if (url.pathname.endsWith("subscription")) return Response.json({ hard_limit_usd: 10 });
+    if (url.pathname.includes("billing")) return Response.json({ total_usage: 0 });
+    return Response.json({ remaining: 5 });
   });
-  await providerUsage({ ...base, key: [
-    { key: "inference-a", balance_key: "balance-a" },
-    { key: "inference-b" },
-  ] });
-  assert.deepEqual(credentials.sort(), ["Bearer balance-a", "Bearer inference-b", "Bearer inference-b", "Bearer balance-a"].sort());
+  const config = { ...base, key: [
+    { key: "plain" },
+    { key: "blank", balance_key: "  " },
+    { keys: ["pool-a", { key: "pool-b", balance_key: "pool-override" }, { key: "pool-c", balance_key: "" }] },
+    { keys: ["all-a", "all-b"], balance_key: "pool-level" },
+    { keys: ["empty-pool-a", "empty-pool-b"], balance_key: " " },
+  ] };
+  assert.deepEqual(providerBalanceCredentials(config, base.id), [
+    { key: "plain" }, { key: "blank" }, { key: "pool-a" }, { key: "pool-override" }, { key: "pool-c" },
+    { key: "pool-level" }, { key: "empty-pool-a" }, { key: "empty-pool-b" },
+  ]);
+  assert.deepEqual(await providerUsage({ ...base, key: ["plain-a", "plain-b"] }), windowFor(20));
+  assert.deepEqual(await providerUsage({ ...base, balance: "sub2api", key: ["plain-a", "plain-b"] }), windowFor(10));
+  assert.deepEqual(credentials.map(([path, key]) => `${path} ${key}`).sort(), [
+    "/v1/dashboard/billing/subscription Bearer plain-a", "/v1/dashboard/billing/subscription Bearer plain-b",
+    "/v1/dashboard/billing/usage Bearer plain-a", "/v1/dashboard/billing/usage Bearer plain-b",
+    "/v1/usage Bearer plain-a", "/v1/usage Bearer plain-b",
+  ].sort());
 });
 
 test("Sub2API uses remaining without cent conversion and rejects missing, invalid or unlimited amounts", async (t) => {

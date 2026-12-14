@@ -96,9 +96,9 @@ magpie models
 也可以在 Magpie 的插件页面中打开“高级供应商”，直接用表单编辑，无需手写 JSON：
 
 - 左侧导航分为全局设置、模板、供应商三类，可新建、复制、重命名和删除；重命名模板或供应商时，会同步更新引用它们的 `templates` 和 `summary.provider`。
-- 每个字段会显示继承值或默认值，已设置的字段可点“重置”恢复继承。`baseURL` 支持多个备用地址；API key 以账号表单编辑，支持账号 ID、显示名称、签到凭据 `cred`、余额查询密钥 `balance_key`，账号池支持逐把密钥绑定凭据。签到凭据可选择令牌 / Cookie 或账号登录（用户名和口令），无需手写 JSON。账号可以不填写 `cred` 以关闭该账号签到，也可以不填写 `balance_key` 以关闭该账号余额查询。密钥默认隐藏，可切换显示；兼容读取 `apiKey`，编辑后写入 `key`。继承的账号可复制为当前层配置再编辑，重置恢复继承。
+- 每个字段会显示继承值或默认值，已设置的字段可点“重置”恢复继承。`baseURL` 支持多个备用地址；API key 以账号表单编辑，支持账号 ID、显示名称、签到凭据 `cred`、余额查询密钥 `balance_key`，账号池支持逐把密钥绑定凭据。签到凭据可选择令牌 / Cookie 或账号登录（用户名和口令），无需手写 JSON。账号可以不填写 `cred` 以关闭该账号签到；OpenAI / Sub2API style 留空 `balance_key` 时使用账号 API key 查询余额。密钥默认隐藏，可切换显示；兼容读取 `apiKey`，编辑后写入 `key`。继承的账号可复制为当前层配置再编辑，重置恢复继承。
 - 卡片按依赖排序：基本、连接、余额查询、供应商签到、账号与密钥、模型、压缩策略；摘要、Responses 原生压缩、搜索与传输、诊断与存储默认折叠（有已填值或校验问题时自动展开），页顶的页内导航可跳转到各卡片。
-- 账号卡片中的 `cred` 与 `balance_key` 随所选签到预设和余额方式自动切换：令牌类预设（Xingchi、OmniAI、apikey.casa、AgentRouter GitHub、Zenshi）显示对应的 token / Cookie 输入；AgentRouter 账号登录预设直接显示用户名和口令；自定义签到可在令牌与账号登录间选择；未启用签到时不显示 `cred`。余额为 NewAPI style 时 `balance_key` 对已启用余额查询的账号必填系统访问令牌并显示可选用户 ID；OpenAI / Sub2API style 的 `balance_key` 可选但留空表示该账号不获取余额；不获取时仅在已有值时显示以便清除。
+- 账号卡片中的 `cred` 与 `balance_key` 随所选签到预设和余额方式自动切换：令牌类预设（Xingchi、OmniAI、apikey.casa、AgentRouter GitHub、Zenshi）显示对应的 token / Cookie 输入；AgentRouter 账号登录预设直接显示用户名和口令；自定义签到可在令牌与账号登录间选择；未启用签到时不显示 `cred`。余额为 NewAPI style 时 `balance_key` 对已启用余额查询的账号必填系统访问令牌并显示可选用户 ID；OpenAI / Sub2API style 的 `balance_key` 可选，留空使用账号 API key；余额查询为“不获取”时仅在已有值时显示以便清除。
 - 模型支持三种方式：自动从上游获取、指定 ID 列表、手动声明别名和元数据。
 - 手动声明提供完整表单：别名、上游 ID、显示名称、可用密钥池、工具调用/推理/temperature/附件、上下文与输出上限、输入输出模态、四项价格、推理档位（variants）、模型请求头和 options。`options` 与各推理档位的内容支持嵌套对象、列表、文本、数值、布尔和空值，可增删、重命名和切换类型；“完整 JSON”仍作为高级入口保留。
 - 点击“补全”或“补全全部”，按 pi catalog 补全模型元数据；也可在底部输入 catalog 模型 ID 直接添加。页面沙箱不能联网，所以数据来自随包发布的离线快照 `page/catalog.js`，需要更新时运行 `npm run update:catalog`。匹配规则与插件运行时一致：先看 `供应商/模型 ID` 前缀，再优先同源 `baseURL` 和官方供应商。默认只补全空白字段，勾选“覆盖已有值”才会改写已有内容；推理档位已有的内容始终保留。
@@ -116,7 +116,7 @@ magpie models
 - `baseURL`：API 根地址，支持字符串或非空字符串数组；数组用于同供应商多地址 fallback。
 - `key`：API key 账号配置。接受单个字符串、单个 `{ "id": "account", "name": "Account", "key": "…", "cred": "…" }`，或数组。数组中的每项都在同一个 Magpie 供应商下注册为独立 auth 账号：首项使用供应商 ID，其余使用 `供应商ID#<key ID>`；Magpie 在这些账号之间路由和故障切换。池项格式为 `{ "id": "keypool1", "name": "KeyPool 1", "keys": ["…", { "key": "…", "cred": "…" }] }`，池整体注册为一个账号，池内密钥按顺序 fallback，余额汇总池内密钥。`id` 是稳定 key/pool 标识，`name` 是账号显示名，`cred` 与对应 key 绑定。省略 `models` 时，每个 key/pool 账号分别请求 `/models` 并只显示其可用模型。
 - `apiKey`：`key` 的兼容别名；同时填写时内容必须一致。推荐迁移为 `key`，不再支持独立 `keyPools` 或模型级 `keyPools`。
-- API key 的 `balance_key`：与 `cred` 同级的余额查询专用凭据，填写后才查询该账号余额；留空表示该账号不获取余额。值为非空字符串。普通令牌直接填写；NewAPI 需要用户 ID 时，填写 JSON 字符串 `"{\"key\":\"系统访问令牌\",\"user_id\":12345}"`。JSON 内 `user_id` 可省略，填写时为正安全整数或对应的数字字符串。支持 `key` / `apiKey` 账号对象、池对象和池内逐密钥对象；池对象的 `balance_key` 优先于池内绑定。供应商、全局和模板的独立 `balance_key` 已移除，请迁入对应账号。余额凭据不影响推理认证。
+- API key 的 `balance_key`：与 `cred` 同级的余额查询专用凭据；留空时 OpenAI / Sub2API 使用账号 API key，NewAPI 不查询。填写时值为非空字符串，普通令牌直接填写；NewAPI 需要用户 ID 时，填写 JSON 字符串 `"{\"key\":\"系统访问令牌\",\"user_id\":12345}"`。JSON 内 `user_id` 可省略，填写时为正安全整数或对应的数字字符串。支持 `key` / `apiKey` 账号对象、池对象和池内逐密钥对象；池对象的 `balance_key` 优先于池内绑定。供应商、全局和模板的独立 `balance_key` 已移除，请迁入对应账号。余额凭据不影响推理认证。
 - `http1Only`：设为 `true` 时强制该供应商的上游请求使用 HTTP/1.1，包括模型发现、推理、原生压缩和搜索；默认 `false`，沿用运行时的协议选择。跨供应商摘要遵循目标供应商自己的配置；此项不改变 `protocol` 指定的接口类型，也不影响公共模型目录请求。
 - `rejectUnauthorized`：设为 `false` 时跳过 HTTPS 证书校验；默认 `true` 验证证书。仅用于自签名证书的开发环境，生产环境应始终验证证书。
 - `icon`：可选的非空供应商图标 URL 或路径，用于 Magpie 界面显示。省略时从 `baseURL` 的站点根目录（不含 `/v1` 等 API 路径；数组取首个地址）获取 `/favicon.ico`，若不是图片则读取首页声明的图标（如 `/logo.svg`）。只缓存验证为图片的成功结果，失败可在重新加载时重试；公开图标探测不携带 API 密钥或自定义请求头。图标最终由 Magpie 客户端加载，客户端也须能访问该 URL。
@@ -145,12 +145,12 @@ magpie models
 
 | `balance` | UI 选项 | 行为 |
 | --- | --- | --- |
-| `"openai"` | OpenAI style | 查询已填写 `balance_key` 的账号的 OpenAI 兼容 billing 接口 |
-| `"sub2api"` | Sub2API style | 查询已填写 `balance_key` 的账号的 `GET usage`，读取 `remaining`，不做分币换算 |
+| `"openai"` | OpenAI style | 查询 OpenAI 兼容 billing 接口；未填写 `balance_key` 时使用账号 API key |
+| `"sub2api"` | Sub2API style | 查询 `GET usage`，读取 `remaining`，不做分币换算；未填写 `balance_key` 时使用账号 API key |
 | `"newapi"` | NewAPI style | 使用 `balance_key` 中的系统访问令牌，只读站点 `GET /api/user/self`，余额为 `data.quota / 500000`（美元） |
 | `"none"` | 不获取 | 不注册 `auth.usage`，不发送余额查询请求 |
 
-省略 `balance` 时仍使用 `"openai"`；只有填写 `balance_key` 的账号注册余额查询，未填写的账号不获取余额。兼容旧的 `true` / `false`，分别等同 `"openai"` / `"none"`。各查询方式不互相探测或回退，请按站点实际接口选择。
+省略 `balance` 时仍使用 `"openai"`；`"none"` 不注册 `auth.usage`。OpenAI / Sub2API style 未填写 `balance_key` 时使用对应账号 API key 查询；NewAPI style 只查询填写了 `balance_key` 的账号。兼容旧的 `true` / `false`，分别等同 `"openai"` / `"none"`。各查询方式不互相探测或回退，请按站点实际接口选择。
 
 **OpenAI style** 查询常见 One API / New API 类中转站的 `/v1/dashboard/billing/subscription` 与 `/v1/dashboard/billing/usage` 兼容接口，并兼容站点根路径 `/dashboard/billing/...`（其他 API 子路径相对于 `baseURL` 解析）。余额按 `hard_limit_usd - total_usage / 100` 计算；usage 查询覆盖自 1970-01-01 起的累计用量，不适用于仅提供月度限额或限制查询日期范围的接口。余额单位与范围由上游 billing 接口决定，窗口不标注币种。部分上游会将无限额度映射为固定大数，插件按接口报告值显示。
 

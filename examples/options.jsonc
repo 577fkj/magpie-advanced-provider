@@ -41,12 +41,12 @@
       "key": "replace-with-provider-key", // 单个 API key 账号；数组中的每项是同一 Magpie 供应商下的独立 auth 账号。
       // 数组首项使用供应商 ID，其余使用 "供应商ID#<key ID>"；账号之间的路由和故障切换由 Magpie 完成。
       // 需要在同一次请求内按顺序轮换多个密钥时，使用一个池账号：{ "id": "pool", "keys": ["key-a", "key-b"] }。
-      // balance_key 与 cred 同级，放在 API key 账号、池或池内逐 key 对象中；留空或省略表示该账号不获取余额。
+      // balance_key 与 cred 同级，放在 API key 账号、池或池内逐 key 对象中；OpenAI / Sub2API 留空或省略时使用账号 API key 查询余额，NewAPI 缺失系统令牌时不查询。
       // 普通余额令牌直接填写字符串；NewAPI 需要用户 ID 时编码为 JSON 字符串：
       // "key": { "key": "replace-with-provider-key", "cred": "associated-credential",
       //   "balance_key": "{\"key\":\"replace-with-system-token\",\"user_id\":12345}" },
-      // JSON 内 user_id 可省略；填写时为正安全整数或数字字符串。NewAPI 缺失系统令牌不查询，不回退模型 key。
-      // OpenAI / Sub2API 仅查询已配置 balance_key 的账号；未配置表示该账号不获取余额。池级 balance_key 优先于池内绑定。
+      // JSON 内 user_id 可省略；填写时为正安全整数或数字字符串。NewAPI 不回退模型 key。
+      // 池级 balance_key 优先于池内绑定；留空或省略时逐 key 使用池内绑定的 balance_key 或 API key。
       // 供应商、全局和模板不配置独立 balance_key；多个余额令牌分别绑定对应账号或池内密钥。
       // 启用签到时用对象绑定凭据，例如 { "id": "primary", "key": "replace-with-key", "cred": "replace-with-web-token-or-cookie" }。
       // "key": [{ "id": "primary", "name": "Primary", "key": "replace-with-key", "cred": "associated-credential" },
