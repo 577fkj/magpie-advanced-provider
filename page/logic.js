@@ -60,8 +60,8 @@
   }
 
   const BOOLEANS = ["http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket"];
-  const BALANCE_STYLES = ["openai", "sub2api", "newapi", "none"];
-  const BALANCE_ERROR = "必须是 openai、sub2api、newapi、none 或布尔值";
+  const BALANCE_STYLES = ["openai", "sub2api", "newapi", "anyrouter", "none"];
+  const BALANCE_ERROR = "必须是 openai、sub2api、newapi、anyrouter、none 或布尔值";
   const TEXTS = ["stateDir", "name", "icon"];
 
   function stringListError(value) {
@@ -123,7 +123,7 @@
       || checkin.credentials.some((value) => typeof value !== "string" || !value.trim()))) add("checkin.credentials", "旧版签到凭据必须是非空字符串数组");
     if (checkin.refreshToken !== undefined && typeof checkin.refreshToken !== "string") add("checkin.refreshToken", "必须是字符串");
     if (checkin.type === "preset") {
-      if ((!partial || checkin.preset !== undefined) && !["xingchi", "omniai", "chatflowsai", "apikey-casa", "agentrouter", "agentrouter-account", "zenshi"].includes(checkin.preset)) add("checkin.preset", "必须是 xingchi、omniai、chatflowsai、apikey-casa、agentrouter、agentrouter-account 或 zenshi");
+      if ((!partial || checkin.preset !== undefined) && !["xingchi", "omniai", "chatflowsai", "apikey-casa", "agentrouter", "agentrouter-account", "anyrouter", "zenshi"].includes(checkin.preset)) add("checkin.preset", "必须是 xingchi、omniai、chatflowsai、apikey-casa、agentrouter、agentrouter-account、anyrouter 或 zenshi");
       // Preset credentials are bound to each API key via its cred field.
     } else if (!partial || ["module", "code", "upload"].includes(checkin.type)) {
       if ((!partial || checkin.source !== undefined) && (typeof checkin.source !== "string" || !checkin.source.trim())) add("checkin.source", "必须是非空字符串");
@@ -450,7 +450,28 @@
       const scope = `provider:${id}`, cfg = merged[id];
       // 必填项及依赖 type 的路径规则必须在递归合并后检查。
       for (const e of checkinProblems(cfg.checkin)) if (!errors.some((error) => error.scope === scope && error.field === e.field)) add(scope, e.field, e.message);
-      // Missing per-account cred disables check-in for that account.
+      const preset = cfg.checkin?.type === "preset" ? cfg.checkin.preset : undefined;
+      if (cfg.balance === "anyrouter" || preset === "anyrouter") {
+        const first = asList(cfg.baseURL)[0];
+        if (typeof first === "string" && !checkBase(first)) {
+          const url = new URL(first);
+          if (url.origin !== "https://anyrouter.top" || !["", "/v1"].includes(url.pathname.replace(/\/+$/, "")))
+            add(scope, "baseURL", "AnyRouter 的首个 Base URL 必须是 https://anyrouter.top/v1");
+        }
+        if (preset && preset !== "anyrouter") add(scope, "checkin.preset", "AnyRouter 余额不能与其他站点的签到预设共用 cred");
+        const accounts = asList(cfg.key ?? cfg.apiKey);
+        const legacy = asList(cfg.checkin?.credentials ?? cfg.checkin?.credential);
+        if (accounts.some((entry, index) => {
+          const cred = entry?.cred ?? (typeof entry === "string" ? cfg.cred : undefined) ?? legacy[legacy.length === 1 ? 0 : index];
+          if (cred === undefined || (typeof cred === "string" && !cred.trim())) return false;
+          try {
+            const { username, secret } = JSON.parse(cred);
+            return typeof username !== "string" || typeof secret !== "string" || !username.trim() || !secret
+              || username.length > 512 || secret.length > 16 * 1024 || new TextEncoder().encode(cred).length > 32 * 1024
+              || /[\x00-\x1f\x7f]/.test(username) || /[\x00-\x1f\x7f]/.test(secret);
+          } catch { return true; }
+        })) add(scope, "key", "AnyRouter 的 cred 必须包含用户名和登录口令");
+      }
       if (cfg.baseURL === undefined && !hasLayerError(scope, "baseURL")) add(scope, "baseURL", "请填写 Base URL");
       if (cfg.key === undefined && cfg.apiKey === undefined) add(scope, "key", "请填写密钥或密钥账号列表");
       const protocol = cfg.protocol ?? "responses";
