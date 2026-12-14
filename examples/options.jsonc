@@ -39,12 +39,12 @@
       "http1Only": false, // true 强制本供应商的上游请求使用 HTTP/1.1；false / 省略沿用运行时默认。
       "rejectUnauthorized": true, // false 跳过 HTTPS 证书校验；默认 true 验证证书；仅用于自签名证书的开发环境。
       "key": "replace-with-provider-key", // 单个 API key 账号；对象数组中每项独立注册为 Magpie 账号。
-      // balance_key 与 cred 同级，放在 API key 账号、池或池内逐 key 对象中，值保持非空字符串。
+      // balance_key 与 cred 同级，放在 API key 账号、池或池内逐 key 对象中；留空或省略表示该账号不获取余额。
       // 普通余额令牌直接填写字符串；NewAPI 需要用户 ID 时编码为 JSON 字符串：
       // "key": { "key": "replace-with-provider-key", "cred": "associated-credential",
       //   "balance_key": "{\"key\":\"replace-with-system-token\",\"user_id\":12345}" },
       // JSON 内 user_id 可省略；填写时为正安全整数或数字字符串。NewAPI 缺失系统令牌不查询，不回退模型 key。
-      // OpenAI / Sub2API 未配置 balance_key 时沿用模型 key；池级 balance_key 优先于池内绑定。
+      // OpenAI / Sub2API 仅查询已配置 balance_key 的账号；未配置表示该账号不获取余额。池级 balance_key 优先于池内绑定。
       // 供应商、全局和模板不配置独立 balance_key；多个余额令牌分别绑定对应账号或池内密钥。
       // 启用签到时用对象绑定凭据，例如 { "id": "primary", "key": "replace-with-key", "cred": "replace-with-web-token-or-cookie" }。
       // "key": [{ "id": "primary", "name": "Primary", "key": "replace-with-key", "cred": "associated-credential" },

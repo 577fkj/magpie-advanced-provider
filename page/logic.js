@@ -71,7 +71,8 @@
   }
 
   function balanceKeyError(value) {
-    if (typeof value !== "string" || !value.trim()) return "必须是非空字符串；NewAPI 凭据请使用包含 key 和可选 user_id 的 JSON 对象字符串";
+    if (typeof value === "string" && !value.trim()) return null;
+    if (typeof value !== "string") return "必须是字符串；NewAPI 凭据请使用包含 key 和可选 user_id 的 JSON 对象字符串";
     if (!value.trimStart().startsWith("{")) return null;
     let entry;
     try { entry = JSON.parse(value); } catch { return "JSON 格式错误，请填写包含 key 和可选 user_id 的 JSON 对象字符串"; }
@@ -117,8 +118,8 @@
     if (checkin === undefined || checkin === false) return errors;
     if (!isObj(checkin)) { add("checkin", "必须是 false 或签到配置对象"); return errors; }
     if ((!partial || checkin.type !== undefined) && !["preset", "module", "code", "upload"].includes(checkin.type)) add("checkin.type", "必须是 preset、module、code 或 upload");
-    if (checkin.credential !== undefined && typeof checkin.credential !== "string") add("checkin.credential", "旧版签到凭据必须是字符串");
-    if (checkin.credentials !== undefined && (!Array.isArray(checkin.credentials) || !checkin.credentials.length
+    if (Object.hasOwn(checkin, "credential") && (typeof checkin.credential !== "string" || !checkin.credential.trim())) add("checkin.credential", "旧版签到凭据必须是非空字符串");
+    if (Object.hasOwn(checkin, "credentials") && (!Array.isArray(checkin.credentials) || !checkin.credentials.length
       || checkin.credentials.some((value) => typeof value !== "string" || !value.trim()))) add("checkin.credentials", "旧版签到凭据必须是非空字符串数组");
     if (checkin.refreshToken !== undefined && typeof checkin.refreshToken !== "string") add("checkin.refreshToken", "必须是字符串");
     if (checkin.type === "preset") {
@@ -449,19 +450,7 @@
       const scope = `provider:${id}`, cfg = merged[id];
       // 必填项及依赖 type 的路径规则必须在递归合并后检查。
       for (const e of checkinProblems(cfg.checkin)) if (!errors.some((error) => error.scope === scope && error.field === e.field)) add(scope, e.field, e.message);
-      if (cfg.checkin?.type === "preset" && cfg.enabled !== false) {
-        const entries = cfg.key ?? cfg.apiKey;
-        const accounts = Array.isArray(entries) ? entries : [entries];
-        const legacy = Array.isArray(cfg.checkin.credentials) ? cfg.checkin.credentials
-          : typeof cfg.checkin.credential === "string" ? [cfg.checkin.credential] : [];
-        const legacyMatches = legacy.length === 1 || legacy.length === accounts.length;
-        if (accounts.some((entry, index) => {
-          const bound = isObj(entry) && typeof entry.cred === "string" && entry.cred.trim();
-          const migrated = legacyMatches && typeof legacy[legacy.length === 1 ? 0 : index] === "string"
-            && legacy[legacy.length === 1 ? 0 : index].trim();
-          return !bound && !migrated;
-        })) add(scope, "key", "内置签到预设需要为每个 API key 账号配置非空 cred");
-      }
+      // Missing per-account cred disables check-in for that account.
       if (cfg.baseURL === undefined && !hasLayerError(scope, "baseURL")) add(scope, "baseURL", "请填写 Base URL");
       if (cfg.key === undefined && cfg.apiKey === undefined) add(scope, "key", "请填写密钥或密钥账号列表");
       const protocol = cfg.protocol ?? "responses";

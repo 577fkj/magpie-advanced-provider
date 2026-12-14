@@ -66,7 +66,9 @@ test("presets and independent credentials validate without executing code", asyn
     { type: "preset", preset: "agentrouter-account" }, { ...code("return {};") },
     { type: "module", source: "./unused.mjs" }])
     assert.doesNotThrow(() => providerSettings({ ...base, checkin }, base.id));
-  assert.throws(() => providerSettings({ ...base, cred: undefined, checkin: { type: "preset", preset: "xingchi" } }, base.id), /API key.*cred/);
+  assert.doesNotThrow(() => providerSettings({ ...base, cred: undefined, checkin: { type: "preset", preset: "xingchi" } }, base.id));
+  const unconfigured = await plugin(client, { providers: { checkin: { ...base, cred: undefined, checkin: { type: "preset", preset: "xingchi" } } } });
+  assert.equal(unconfigured.auth.checkin, undefined);
   const hooks = await plugin(client, { providers: { checkin: { ...base, key: { key: "configured-key", cred: "configured-cred" }, checkin: { type: "preset", preset: "xingchi" } } } });
   assert.equal(typeof hooks.auth.checkin, "function");
 });
@@ -137,7 +139,7 @@ test("inline code awaits fetch with configured credentials, never host saved aut
     return Response.json({ credit: 2.5 });
   });
   const hooks = await plugin(client, { providers: { checkin: { ...base, baseURL: [base.baseURL, "https://backup.example/v1"],
-    key: { keys: [" configured-key ", "another-key", "configured-key"] }, http1Only: true, rejectUnauthorized: false,
+    key: { keys: [" configured-key ", "another-key", "configured-key"], cred: "configured-cred" }, http1Only: true, rejectUnauthorized: false,
     headers: { "x-extra": "custom-header", "x-api-key": "stale-key" }, checkin: code(`
       if (ctx.id !== "checkin" || ctx.key !== "configured-key" || ctx.keys.join(",") !== "configured-key,another-key") throw new Error("bad credentials");
       if (ctx.baseURL !== "https://checkin.example/v1" || ctx.baseURLs.length !== 2 || ctx.protocol !== "responses") throw new Error("bad base");

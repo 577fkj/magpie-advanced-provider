@@ -83,7 +83,7 @@ test("balance_key 仅在账号和池绑定中接受令牌或 JSON 对象字符�
   const valid = ["balance", "  legacy  ", JSON.stringify({ key: "token" }),
     JSON.stringify({ key: "token", user_id: 42 }), JSON.stringify({ key: "token", user_id: " 0042 ", metadata: { keep: true } }),
     JSON.stringify({ key: "token", user_id: "9007199254740991" })];
-  const invalid = ["", "  ", 1, {}, [], ["valid"], { key: "token" }, "{broken", " {} ",
+  const invalid = [1, {}, [], ["valid"], { key: "token" }, "{broken", " {} ",
     JSON.stringify({ key: " " }), JSON.stringify({ key: 1 }),
     ...[0, -1, 1.5, 9007199254740992, "0", "000", "-1", "1.5", "1e2", "", " ", "9007199254740992", null, true, {}, []].map((user_id) => JSON.stringify({ key: "token", user_id }))];
   for (const place of placements) for (const [values, accepted] of [[valid, true], [invalid, false]]) for (const balance_key of values) {
@@ -240,7 +240,7 @@ test("签到模式切换共用 source，保留凭据和超时，关闭与重置�
   assert.equal(Object.hasOwn(options.providers.main, "checkin"), false);
 });
 
-test("预设签到策略可分层继承，但凭据必须绑定在每个 API key 账号", async () => {
+test("预设签到策略可分层继承，签到凭据按 API key 账号独立启用", async () => {
   const options = wrap({ ...base, key: { key: "api-key", cred: "account-cred" }, templates: ["checkin"] }, {
     global: { checkin: { type: "preset", preset: "xingchi" } },
     templates: { checkin: { checkin: { timeoutMs: 20000 } } },
@@ -252,8 +252,8 @@ test("预设签到策略可分层继承，但凭据必须绑定在每个 API key
     wrap({ ...base, checkin: { type: "preset", preset: "xingchi" } }),
     wrap({ ...base, key: [{ key: "one", cred: "bound-one" }, { key: "two" }], checkin: { type: "preset", preset: "xingchi" } }),
   ]) {
-    assert.notEqual(L.validateAll(config).length, 0);
-    assert.equal(await serverAccepts(config), false);
+    assert.equal(L.validateAll(config).length, 0);
+    assert.equal(await serverAccepts(config), true);
   }
   const legacy = wrap({ ...base, checkin: { type: "preset", preset: "xingchi", credential: "old-config-credential" } });
   assert.equal(L.validateAll(legacy).length, 0);
@@ -464,15 +464,13 @@ test("账号卡片的 cred 与 balance_key 随签到预设和余额方式切换�
   page.byLabel("签到方式").fire("change", "preset");
   assert.match(page.roots.main.textContent, /cred 填写网页 refresh token/);
   assert.ok(labels().includes("账号 1 cred") && labels().includes("账号 2 池密钥 1 cred"));
+  assert.ok(!labels().includes("账号 2 cred") && !labels().includes("账号 2 balance_key"), "账号池不显示账号级凭据表单");
   assert.ok(!labels().includes("账号 1 cred 格式"), "令牌类预设没有格式选择");
 
   page.byLabel("签到预设").fire("change", "agentrouter-account");
   assert.ok(labels().includes("账号 1 cred 用户名") && labels().includes("账号 1 cred 登录口令"), "账号登录预设直接显示用户名与口令");
   page.byLabel("账号 1 cred 用户名").fire("input", "alice");
   page.byLabel("账号 1 cred 登录口令").fire("input", "pw");
-  page.byLabel("账号 2 cred 用户名").fire("input", "bob");
-  page.byLabel("账号 2 cred 登录口令").fire("input", "pw2");
-
   page.byLabel("余额显示").fire("change", "newapi");
   assert.ok(labels().includes("账号 1 balance_key 用户 ID"), "NewAPI style 显示令牌与用户 ID");
   page.byLabel("账号 1 balance_key").fire("input", "tok");
@@ -606,17 +604,16 @@ test("API key 简写、兼容别名和账号池通过表单编辑，未修改保
   }
 });
 
-test("账号池逐密钥编辑凭据、余额密钥和账号登录，保存不串改其他账号", async () => {
+test("账号池只显示逐密钥凭据表单，保存不串改其他账号", async () => {
   const page = await loadPage(wrap({ ...base, checkin: { type: "code", source: "return {};" }, key: [{ key: "first", cred: "first-cred" }, { id: "pool", keys: ["second", { key: "third", cred: "third-cred", extra: true }] }] }));
+  assert.equal(page.byLabel("账号 2 cred"), undefined, "账号池不显示签到凭据表单");
+  assert.equal(page.byLabel("账号 2 balance_key"), undefined, "账号池不显示余额凭据表单");
   page.byLabel("账号 2 池密钥 1").fire("input", "new-second");
   page.byLabel("账号 2 池密钥 1 cred").fire("input", "second-cred");
   page.byLabel("账号 2 池密钥 2 balance_key").fire("input", "third-balance");
-  page.byLabel("账号 2 cred 格式").fire("change", "login");
-  page.byLabel("账号 2 cred 用户名").fire("input", "alice");
-  page.byLabel("账号 2 cred 登录口令").fire("input", "login-secret");
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().providers.main.key, [{ key: "first", cred: "first-cred" }, {
-    id: "pool", cred: JSON.stringify({ username: "alice", secret: "login-secret" }), keys: [
+    id: "pool", keys: [
       { key: "new-second", cred: "second-cred" }, { key: "third", cred: "third-cred", extra: true, balance_key: "third-balance" },
     ],
   }]);
@@ -680,15 +677,15 @@ test("余额字符串未编辑逐字保存，编辑 JSON 令牌与 ID 保留元�
   }
 });
 
-test("账号和池绑定各只有一个余额字符串，格式切换和清除不串改其他绑定", async () => {
+test("账号池不显示账号级余额表单，只编辑池内密钥", async () => {
   const first = { key: "api-one", cred: "first-cred", balance_key: JSON.stringify({ key: "one", user_id: 1, metadata: { keep: true } }) };
   const binding = { key: "api-three", extra: "binding", balance_key: JSON.stringify({ key: "three", user_id: "3", note: "keep" }) };
   const pool = { id: "pool", balance_key: "pool", keys: ["api-two", binding] };
   const page = await loadPage(wrap({ ...base, balance: "newapi", key: [first, pool] }));
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().providers.main.key, [first, pool]);
+  assert.equal(page.byLabel("账号 2 balance_key"), undefined, "账号池不显示账号级余额表单");
   page.byLabel("账号 1 balance_key 用户 ID").fire("input", "");
-  page.byLabel("账号 2 balance_key").fire("input", "pool-edited");
   page.byLabel("账号 2 池密钥 1 balance_key").fire("input", "two");
   assert.equal(page.byLabel("账号 2 池密钥 1 balance_key").value, "two");
   page.byLabel("账号 2 池密钥 1 balance_key 用户 ID").fire("input", "002");
@@ -696,15 +693,14 @@ test("账号和池绑定各只有一个余额字符串，格式切换和清除�
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().providers.main.key, [
     { ...first, balance_key: JSON.stringify({ key: "one", metadata: { keep: true } }) },
-    { ...pool, balance_key: "pool-edited", keys: [
+    { ...pool, keys: [
       { key: "api-two", balance_key: JSON.stringify({ key: "two", user_id: "002" }) },
       { ...binding, balance_key: JSON.stringify({ key: "three", user_id: "4", note: "keep" }) },
     ] },
   ]);
-  clickButton(page, "清除 账号 2 balance_key（使用默认余额凭据）");
   page.byLabel("账号 2 池密钥 1 balance_key 用户 ID").fire("input", "");
   await page.roots.save.fire("click");
-  assert.equal(Object.hasOwn(page.saved().providers.main.key[1], "balance_key"), false);
+  assert.equal(page.saved().providers.main.key[1].balance_key, "pool", "隐藏的账号池余额凭据应原样保留");
   assert.equal(page.saved().providers.main.key[1].keys[0].balance_key, JSON.stringify({ key: "two" }));
   assert.equal(page.byLabel("账号 1 balance_key 2"), undefined);
 });

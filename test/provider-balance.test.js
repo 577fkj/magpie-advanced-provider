@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import plugin from "../autocompact.provider.js";
-import { providerUsage } from "../lib/provider-balance.js";
+import { providerUsage as readProviderUsage } from "../lib/provider-balance.js";
 import { providerAccounts, providerBalanceCredentials, providerSettings } from "../lib/provider-config.js";
 import { createUpstreamFallback } from "../lib/upstream-fallback.js";
 
@@ -15,6 +15,23 @@ function mockFetch(t, implementation) {
 }
 
 const windowFor = (balance) => ({ windows: [{ name: "余额", balance, aside: true }] });
+
+// These legacy fixtures assert the billing algorithms, so bind the model key as
+// an explicit balance credential. Optional-credential behavior is covered separately.
+function fixtureBalanceEntry(entry) {
+  if (typeof entry === "string") return { key: entry, balance_key: entry };
+  if (!entry || typeof entry !== "object" || Array.isArray(entry) || Object.hasOwn(entry, "balance_key")) return entry;
+  if (Object.hasOwn(entry, "keys")) return { ...entry, keys: entry.keys.map(fixtureBalanceEntry) };
+  return typeof entry.key === "string" ? { ...entry, balance_key: entry.key } : entry;
+}
+
+function providerUsage(config) {
+  if (config.balance === false || config.balance === "none" || config.balance === "newapi") return readProviderUsage(config);
+  const field = config.key !== undefined ? "key" : config.apiKey !== undefined ? "apiKey" : null;
+  if (!field) return readProviderUsage(config);
+  return readProviderUsage({ ...config, [field]: Array.isArray(config[field])
+    ? config[field].map(fixtureBalanceEntry) : fixtureBalanceEntry(config[field]) });
+}
 
 test("native usage is lazy and sums every normalized key with its own Bearer credentials", async (t) => {
   let requests = 0;
@@ -39,7 +56,7 @@ test("native usage is lazy and sums every normalized key with its own Bearer cre
     return Response.json({ total_usage: "123.5" });
   });
   const config = { ...base, protocol: "anthropic", baseURL: [base.baseURL, "https://other.example/v1"],
-    key: { id: "pool", name: "Billing pool", keys: [{ key: ` ${base.key} `, cred: "cred-a" }, "second-key", base.key, { key: " second-key ", cred: "cred-b" }] }, http1Only: true, rejectUnauthorized: false,
+    key: { id: "pool", name: "Billing pool", keys: [{ key: ` ${base.key} `, cred: "cred-a", balance_key: base.key }, { key: "second-key", balance_key: "second-key" }, { key: base.key, balance_key: base.key }, { key: " second-key ", cred: "cred-b", balance_key: "second-key" }] }, http1Only: true, rejectUnauthorized: false,
     headers: { "x-custom": "billing-header", authorization: "Bearer stale-header", "x-api-key": "stale-header", "api-key": "stale-header" } };
   const hooks = await plugin(client, { providers: { billing: config } });
   assert.equal(requests, 0, "registration must not fetch balance");
@@ -56,7 +73,9 @@ test("separate API key accounts receive isolated balance windows", async (t) => 
     if (url.pathname.endsWith("subscription")) return Response.json({ hard_limit_usd: key === "Bearer account-a" ? 10 : 20 });
     return Response.json({ total_usage: key === "Bearer account-a" ? 200 : 500 });
   });
-  const options = { providers: { billing: { baseURL: "https://billing.example/v1", models: ["test"], key: ["account-a", "account-b"] } } };
+  const options = { providers: { billing: { baseURL: "https://billing.example/v1", models: ["test"], key: [
+    { key: "account-a", balance_key: "account-a" }, { key: "account-b", balance_key: "account-b" },
+  ] } } };
   const hooks = [await plugin(client, options), await Provider02(client, options)];
   assert.deepEqual(hooks.map(({ auth }) => auth.provider), ["billing", "billing-key-2"]);
   assert.deepEqual(await hooks[0].auth.usage(), windowFor(8));
@@ -91,7 +110,7 @@ test("Sub2API mode lazily queries only usage on the first API base with each nor
     return Response.json({ isValid: true, remaining: init.headers.get("authorization") === "Bearer configured-key" ? "12.25" : 4 });
   });
   const config = { ...base, balance: "sub2api", protocol: "anthropic", http1Only: true, rejectUnauthorized: false,
-    baseURL: ["https://billing.example/proxy/v1", "https://backup.example/v1"], key: { id: "pool", keys: [base.key, "second-key", ` ${base.key} `] },
+    baseURL: ["https://billing.example/proxy/v1", "https://backup.example/v1"], key: { id: "pool", keys: [{ key: base.key, balance_key: base.key }, { key: "second-key", balance_key: "second-key" }, { key: ` ${base.key} `, balance_key: base.key }] },
     headers: { "x-custom": "retained", "x-api-key": "stale", "api-key": "stale" } };
   const hooks = await plugin(client, { providers: { billing: config } });
   assert.equal(requests.length, 0);
@@ -178,7 +197,7 @@ test("balance JSON strings normalize and deduplicate by token and canonical user
 test("balance JSON strings reject invalid IDs and malformed values at every account scope", () => {
   const invalidIDs = [null, false, true, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1,
     "", " ", "0", "000", "-1", "+1", "1.0", "1e2", "42abc", "9007199254740992", {}, []];
-  const invalidValues = [null, "", " ", 1, false, {}, { key: "token" }, [], ["token"],
+  const invalidValues = [null, 1, false, {}, { key: "token" }, [], ["token"],
     "{", " {broken-json", '{"key":"token",}', '{"key":"token"}[]', "{}", '{"key":null}', '{"key":1}', '{"key":" "}',
     '{"key":"token","user_id":1e309}', ...invalidIDs.map((user_id) => JSON.stringify({ key: "system-token", user_id }))];
   for (const balance_key of invalidValues) {
@@ -188,6 +207,11 @@ test("balance JSON strings reject invalid IDs and malformed values at every acco
       assert.throws(() => providerSettings(config, base.id), /balance_key/);
       assert.throws(() => providerBalanceCredentials(config, base.id), /balance_key/);
     }
+  }
+  for (const key of [{ key: "model", balance_key: "" }, { keys: ["model"], balance_key: " " }, { keys: [{ key: "model", balance_key: "" }] }]) {
+    assert.doesNotThrow(() => providerAccounts({ ...base, key }, base.id));
+    assert.doesNotThrow(() => providerSettings({ ...base, key }, base.id));
+    assert.deepEqual(providerBalanceCredentials({ ...base, key }, base.id), []);
   }
   for (const user_id of [1, " 0001 ", Number.MAX_SAFE_INTEGER, String(Number.MAX_SAFE_INTEGER)]) {
     const config = { ...base, key: { key: "model", balance_key: JSON.stringify({ key: "token", user_id }) } };
@@ -269,11 +293,8 @@ test("NewAPI never substitutes model keys for missing balance_key", async (t) =>
   for (const key of ["model-key", { key: "model-key" }, { id: "pool", keys: ["model-a", "model-b"] }]) {
     const config = { ...base, balance: "newapi", key, headers: { "New-Api-User": "42" } };
     const hooks = await plugin(client, { providers: { billing: config } });
-    for (const result of [await providerUsage(config), await hooks.auth.usage()]) {
-      assert.deepEqual(result.windows, []);
-      assert.match(result.error, /balance_key/);
-      assert.doesNotMatch(result.error, /model-key|model-a|model-b/);
-    }
+    assert.equal(hooks.auth.usage, undefined);
+    assert.deepEqual(await providerUsage(config), { windows: [] });
   }
   assert.equal(calls, 0);
 });
@@ -765,8 +786,8 @@ test("balance selection follows global, template and provider precedence in nati
   });
   const { Provider02, Provider03 } = await import("../autocompact.provider.js");
   const options = { global: { balance: "sub2api" }, templates: { billing: { balance: "openai" } }, providers: {
-    first: { ...base, id: "first" },
-    second: { ...base, id: "second", key: "second-key", templates: ["billing"] },
+    first: { ...base, id: "first", key: { key: "configured-key", balance_key: "configured-key" } },
+    second: { ...base, id: "second", key: { key: "second-key", balance_key: "second-key" }, templates: ["billing"] },
     third: { ...base, id: "third", key: "disabled-key", templates: ["billing"], balance: "none" },
   } };
   const first = await plugin(client, options), second = await Provider02(client, options), third = await Provider03(client, options);
@@ -784,7 +805,7 @@ test("native usage remains isolated across provider slots", async (t) => {
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: isSecond ? 50 : 20 } : { total_usage: 100 });
   });
   const { Provider02 } = await import("../autocompact.provider.js");
-  const options = { providers: { first: { ...base, id: "first" }, second: { ...base, id: "second", baseURL: "https://second.example/v1", key: "second-key" } } };
+  const options = { providers: { first: { ...base, id: "first", key: { key: "configured-key", balance_key: "configured-key" } }, second: { ...base, id: "second", baseURL: "https://second.example/v1", key: { key: "second-key", balance_key: "second-key" } } } };
   const first = await plugin(client, options), second = await Provider02(client, options);
   assert.deepEqual(await first.auth.usage(), windowFor(19));
   assert.deepEqual(await second.auth.usage(), windowFor(49));
