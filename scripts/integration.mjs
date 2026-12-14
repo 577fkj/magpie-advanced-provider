@@ -874,9 +874,16 @@ async function testFallback() {
   // process below, since each process deliberately starts with fresh queues.
   fallbackStart = fallbackAttempts.length;
   await startGateway();
-  // Magpie refreshes the list after registration. Every refresh must use the winning pair.
-  const refreshes = fallbackAttempts.length - fallbackStart - initialPairs.length;
-  assertFallbackAttempts(fallbackStart, [...initialPairs, ...Array.from({ length: refreshes }, () => initialPairs[3])], "GET", "/v1/models");
+  // Startup discovery exhausts the candidates, then reads each key's list once.
+  // Every later refresh starts with the winning pair and re-reads each key.
+  const discovered = fallbackAttempts.slice(fallbackStart);
+  const expectedAttempts = (pairs) => pairs.map((pair) => ({ pair, method: "GET", path: "/v1/models" }));
+  const startup = [...initialPairs, ...initialPairs];
+  assert.deepEqual(discovered.slice(0, startup.length), expectedAttempts(startup));
+  const rest = discovered.slice(startup.length), perRefresh = [initialPairs[3], ...initialPairs];
+  assert.equal(rest.length % perRefresh.length, 0, "model refresh must start with the winning pair and re-read every key");
+  for (let i = 0; i < rest.length; i += perRefresh.length)
+    assert.deepEqual(rest.slice(i, i + perRefresh.length), expectedAttempts(perRefresh));
   fallbackStart = fallbackAttempts.length;
   const discoveredReply = await request("responses", { model: "fallback_discovery/test", input: "discovery and inference share routing state", store: false, stream: false });
   assert.match(discoveredReply, /fallback reply/);
@@ -884,7 +891,8 @@ async function testFallback() {
   const attempts = fallbackAttempts.slice(fallbackStart);
   assert.deepEqual(attempts.filter((a) => a.method !== "GET"), [{ pair: initialPairs[3], method: "POST", path: "/v1/responses" }]);
   for (const attempt of attempts.filter((a) => a.method === "GET")) {
-    assert.deepEqual(attempt, { pair: initialPairs[3], method: "GET", path: "/v1/models" });
+    assert.equal(attempt.path, "/v1/models");
+    assert.ok(initialPairs.includes(attempt.pair), "model refresh may only query configured pairs");
   }
   await stopGateway();
 

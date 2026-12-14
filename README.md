@@ -114,7 +114,7 @@ magpie models
 
 - `protocol`：接口类型，可选 `responses`、`chat`、`anthropic`。
 - `baseURL`：API 根地址，支持字符串或非空字符串数组；数组用于同供应商多地址 fallback。
-- `key`：API key 账号配置。接受单个字符串、单个 `{ "id": "account", "name": "Account", "key": "…", "cred": "…" }`，或数组；数组中的每项注册为独立 Magpie 账号。池项格式为 `{ "id": "keypool1", "name": "KeyPool 1", "keys": ["…", { "key": "…", "cred": "…" }] }`，池整体注册为一个账号，池内密钥按顺序 fallback，余额汇总池内密钥。`id` 是稳定 key/pool 标识，`name` 是账号显示名，`cred` 与对应 key 绑定。省略 `models` 时，各 key/pool 分别请求 `/models` 并只注册其可用模型。
+- `key`：API key 账号配置。接受单个字符串、单个 `{ "id": "account", "name": "Account", "key": "…", "cred": "…" }`，或数组。数组中的每项都在同一个 Magpie 供应商下注册为独立 auth 账号：首项使用供应商 ID，其余使用 `供应商ID#<key ID>`；Magpie 在这些账号之间路由和故障切换。池项格式为 `{ "id": "keypool1", "name": "KeyPool 1", "keys": ["…", { "key": "…", "cred": "…" }] }`，池整体注册为一个账号，池内密钥按顺序 fallback，余额汇总池内密钥。`id` 是稳定 key/pool 标识，`name` 是账号显示名，`cred` 与对应 key 绑定。省略 `models` 时，每个 key/pool 账号分别请求 `/models` 并只显示其可用模型。
 - `apiKey`：`key` 的兼容别名；同时填写时内容必须一致。推荐迁移为 `key`，不再支持独立 `keyPools` 或模型级 `keyPools`。
 - API key 的 `balance_key`：与 `cred` 同级的余额查询专用凭据，填写后才查询该账号余额；留空表示该账号不获取余额。值为非空字符串。普通令牌直接填写；NewAPI 需要用户 ID 时，填写 JSON 字符串 `"{\"key\":\"系统访问令牌\",\"user_id\":12345}"`。JSON 内 `user_id` 可省略，填写时为正安全整数或对应的数字字符串。支持 `key` / `apiKey` 账号对象、池对象和池内逐密钥对象；池对象的 `balance_key` 优先于池内绑定。供应商、全局和模板的独立 `balance_key` 已移除，请迁入对应账号。余额凭据不影响推理认证。
 - `http1Only`：设为 `true` 时强制该供应商的上游请求使用 HTTP/1.1，包括模型发现、推理、原生压缩和搜索；默认 `false`，沿用运行时的协议选择。跨供应商摘要遵循目标供应商自己的配置；此项不改变 `protocol` 指定的接口类型，也不影响公共模型目录请求。
@@ -122,7 +122,7 @@ magpie models
 - `icon`：可选的非空供应商图标 URL 或路径，用于 Magpie 界面显示。省略时从 `baseURL` 的站点根目录（不含 `/v1` 等 API 路径；数组取首个地址）获取 `/favicon.ico`，若不是图片则读取首页声明的图标（如 `/logo.svg`）。只缓存验证为图片的成功结果，失败可在重新加载时重试；公开图标探测不携带 API 密钥或自定义请求头。图标最终由 Magpie 客户端加载，客户端也须能访问该 URL。
 - `enableWebSocket`：设为 `true` 时向 Magpie 注册 WebSocket 传输支持；默认 `false`，仅支持 Responses 协议。实际传输协议由 Magpie 客户端和上游协商；启用此项不影响现有的 HTTP/SSE 传输。
 - `balance`：余额获取方式，`"openai"`（OpenAI style，默认）、`"sub2api"`（Sub2API style）、`"newapi"`（NewAPI style）或 `"none"`（不获取）；通过 Magpie 原生 `auth.usage` 在侧栏显示余额。兼容旧配置：`true` 等同 `"openai"`，`false` 等同 `"none"`。仅用于展示，不参与路由或推理决策，详见下方“余额显示”。
-- `checkin`：可选，省略或 `false` 禁用；注册 Magpie 原生 `auth.checkin`，支持内置预设、上传 JavaScript 模块和配置内代码；签到凭据填写在每个 API key 配置的 `cred` 字段，未填写 `cred` 的账号不注册签到，每个有凭据的账户独立注册签到，详见下方“供应商签到：内置预设与自定义”。
+- `checkin`：可选，省略或 `false` 禁用；注册 Magpie 原生 `auth.checkin`，支持内置预设、上传 JavaScript 模块和配置内代码。签到凭据填写在每个 API key 配置的 `cred` 字段；只要同一供应商有账号填写了 `cred` 就注册签到，未填写 `cred` 的账号调用时返回 `ineligible`，不发起请求。详见下方“供应商签到：内置预设与自定义”。
 - `enableAlphaSearch`：设为 `true` 时启用 Codex 原生的 `/alpha/search` 端点；默认 `false`，仅支持 Responses 协议。上游须实现原生接口。
 - `enableSearch`：设为 `true` 时启用联网搜索支持；默认 `false`，支持 Responses 和 Anthropic Messages 协议。对于 Responses，与 `enableAlphaSearch` 效果相同；对于 Anthropic，声明搜索能力，实际搜索通过工具调用实现。
 - `models`：模型列表和别名。省略时每个 key/pool 分别从上游获取。手动模型对象可设置 `keys: "alpha"` 或 `keys: ["alpha", "pool1"]`，只在指定 key/pool 账号显示；省略 `keys` 则所有账号可用。
@@ -135,7 +135,7 @@ magpie models
 - `compactionTargetRatio`：压缩后希望保留的消息数占 `maxMessages` 的比例，大于 `0` 且不超过 `1`，默认 `0.5`。安全边界或必须保留的内容可能使实际结果高于目标。
 - `maxRetainedRatio`：可选，大于 `0` 且不超过 `1`。安全切分无法将保留项数降到 `maxMessages` 的此比例时，允许强制压缩、摘要或打包到最后一项，包括当前输入和未完成的工具调用。强制摘要与打包附加继续执行的提示；打包保留加密项，可能压不到此比例。省略此项则不启用强制压缩。
 - `compactionNotice`：设为 `true` 时按实际使用的压缩方式及保留消息数显示提示；默认关闭。
-- `diagnostics`：设为 `true` 时记录请求结构和压缩诊断，默认关闭。日志写入该供应商的 `stateDir/diagnostics.jsonl`；默认 `stateDir` 为 `~/.local/state/magpie-autocompact/<供应商 ID>`，也可由 `XDG_STATE_HOME` 或 `stateDir` 指定。
+- `diagnostics`：设为 `true` 时记录请求结构和压缩诊断，默认关闭。日志写入该账号的 `stateDir/diagnostics.jsonl`；默认 `stateDir` 为 `~/.local/state/magpie-autocompact/<供应商 ID>`，也可由 `XDG_STATE_HOME` 或 `stateDir` 指定。同一供应商的后续账号使用 `stateDir/<key ID>/` 子目录，避免会话和诊断状态跨账号混用。
 - `diagnosticsRetentionHours`：诊断日志保留时长，默认 `24` 小时，可设为 `1`–`8760` 的整数。仅在启用 `diagnostics` 时生效。
 - `timeoutMs`：请求级静默超时，默认 `120000` 毫秒（2 分钟）。原生 trigger、`/responses/compact`、摘要和推理各自从发起请求时重新计时，同一阶段切换 URL 或密钥不重置计时。收到完整 SSE 事件或非流式正文数据后重新计时。`0` 关闭这一层超时。原生压缩和摘要还受各自的 `timeoutMs` 限制，阶段超时可继续下一种压缩方式，请求级超时或客户端取消则立即停止。
 
@@ -334,22 +334,22 @@ export default async function checkin(ctx) {
 
 ### 同供应商多地址与密钥 fallback
 
-原有单字符串配置保持兼容，也可在同一 provider 中配置数组：
+原有单字符串配置保持兼容。`key` 数组表示同一个 Magpie 供应商下的多个账号，账号之间的故障切换由 Magpie 完成；需要在同一次请求内按顺序轮换多个密钥时，使用一个池账号：
 
 ```json
 {
   "baseURL": ["https://primary.example/v1", "https://backup.example/v1"],
-  "apiKey": ["replace-with-key-1", "replace-with-key-2"],
+  "key": { "id": "pool", "keys": ["replace-with-key-1", "replace-with-key-2"] },
   "models": ["your-model-id"]
 }
 ```
 
-- 初始顺序为 `primary + key-1` → `backup + key-1` → `primary + key-2` → `backup + key-2`。始终先耗尽当前 key 下的 URL，再切换 key。
+- 池账号的初始顺序为 `primary + key-1` → `backup + key-1` → `primary + key-2` → `backup + key-2`。始终先耗尽当前 key 下的 URL，再切换 key。
 - 每次 URL 失败，将该 URL 移到队尾；当前 key 下所有 URL 都失败，才将 key 移到队尾。成功时不轮换。例如首次在 `backup + key-2` 成功，下一次直接从这一组合开始，而不是重试原来的第一项。
-- 队列按供应商隔离，模型发现、正常推理、原生压缩、摘要及原生 alpha 搜索共享该供应商的队列。跨供应商摘要使用目标供应商的队列；客户端通过本插件 HTTP fetch 转发的请求才适用，不额外实现 WebSocket 连接重试。
+- 队列按账号隔离，模型发现、正常推理、原生压缩、摘要及原生 alpha 搜索共享该账号的队列。跨供应商摘要使用目标供应商首个账号的队列；客户端通过本插件 HTTP fetch 转发的请求才适用，不额外实现 WebSocket 连接重试。
 - 网络异常或非 2xx HTTP 响应触发 fallback；单个 HTTP 请求最多尝试去重后的 URL 数 × key 数，每个组合最多一次。全部失败时透传最后的 HTTP 错误；最后一次为网络异常时，返回现有的安全传输错误。客户端取消或请求级静默超时终止整个请求，不继续切换。
 - 收到 2xx 响应后不检查正文来决定 fallback，不因 JSON 错误字段、SSE 错误事件、流中断或不完整响应而重发请求，避免重复输出。
-- 全局 fallback 队列只保存在内存中，插件重载后按配置顺序重新开始；已建立的会话密钥绑定另行持久化，见下节。Magpie 的模型地址及账号密钥仍使用配置第一项，不随 fallback 改写。会话和压缩缓存以整个地址/密钥池的摘要隔离，调整池配置会使用新的状态命名空间；密钥原文不写入会话状态或诊断日志。
+- 全局 fallback 队列只保存在内存中，插件重载后按配置顺序重新开始；已建立的会话密钥绑定另行持久化，见下节。池账号在主机的登录密钥仍使用池内第一把，不随 fallback 改写。会话和压缩缓存以整个地址/密钥池的摘要隔离，调整池配置会使用新的状态命名空间；密钥原文不写入会话状态或诊断日志。
 
 数组中的地址和密钥应属于可互换的同一服务，能够访问相同模型、服务端响应/会话及加密上下文；不要将不同租户拼成一个池。网络断开或 5xx 时上游可能已执行请求，fallback 可能导致重复执行或计费；对会产生副作用的会话管理接口尤其谨慎。
 
@@ -388,7 +388,7 @@ export default async function checkin(ctx) {
 - `summary`：未指定 `summary.provider` 或引用自身时，加密历史（包括已有压缩前缀）以原生输入发送给同一供应商，不把密文塞进 JSON 文本。摘要模型仍须支持这些输入；其他供应商不能解读绑定在原供应商上的加密内容。跨供应商摘要命中加密缓存时，可使用客户端重放的原始明文历史。
 - `pack`：只合并历史中相邻的明文内容；加密、签名及其他不透明项原样保留，位置不变，不跨越它们合并。跨越不透明项的工具调用批次也保持原样。支持的媒体仍作为原生内容块传递；打包可能减少不了 token 或降不到消息数上限，此时返回压缩失败。
 
-两者均支持复用已压缩的历史前缀；同供应商摘要和打包无需为了加密前缀重新处理原始历史。前缀缓存持久化于 `stateDir`，并按供应商、凭据、模型及相关配置隔离。
+两者均支持复用已压缩的历史前缀；同供应商摘要和打包无需为了加密前缀重新处理原始历史。前缀缓存持久化于各账号的 `stateDir`，并按供应商、凭据、模型及相关配置隔离。
 
 诊断日志按 JSON Lines 记录请求 ID、会话标识的哈希、输入项类型、角色、文本长度和是否为空、缓存命中的前缀长度、压缩前后项数及推理结果状态。`elapsedMs` 表示请求开始后的累计耗时，`compaction_attempt_failed` 另记失败方法、该次耗时 `durationMs` 和失败类别 `reason`，用于区分阶段超时、请求超时、取消和网络异常。日志不记录消息正文、工具参数、媒体内容、请求头或密钥。每个输入列表最多记录前 2000 项，其余数量写在 `omitted`。启用后，首次写入及后续写入时会清理超过保留时长的记录；同一日志写入器的两次清理至少间隔 5 分钟。没有新日志时不执行清理。关闭 `diagnostics` 会停止写入和清理，已有日志可按需手动删除。
 

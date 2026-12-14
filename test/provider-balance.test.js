@@ -15,6 +15,7 @@ function mockFetch(t, implementation) {
 }
 
 const windowFor = (balance) => ({ windows: [{ name: "余额", balance, aside: true }] });
+const authFor = (key) => async () => ({ type: "api", key });
 
 // These legacy fixtures assert the billing algorithms, so bind the model key as
 // an explicit balance credential. Optional-credential behavior is covered separately.
@@ -60,14 +61,13 @@ test("native usage is lazy and sums every normalized key with its own Bearer cre
     headers: { "x-custom": "billing-header", authorization: "Bearer stale-header", "x-api-key": "stale-header", "api-key": "stale-header" } };
   const hooks = await plugin(client, { providers: { billing: config } });
   assert.equal(requests, 0, "registration must not fetch balance");
-  assert.deepEqual(await hooks.auth.usage(() => { throw new Error("Must not consult saved auth"); }), windowFor(28.03));
+  assert.deepEqual(await hooks.auth.usage(authFor(base.key)), windowFor(28.03));
   assert.equal(requests, 4);
   assert.deepEqual(credentials.sort(), ["Bearer configured-key", "Bearer configured-key", "Bearer second-key", "Bearer second-key"]);
 });
 
 
 test("separate API key accounts receive isolated balance windows", async (t) => {
-  const { Provider02 } = await import("../autocompact.provider.js");
   mockFetch(t, async (url, init) => {
     const key = init.headers.get("authorization");
     if (url.pathname.endsWith("subscription")) return Response.json({ hard_limit_usd: key === "Bearer account-a" ? 10 : 20 });
@@ -76,10 +76,10 @@ test("separate API key accounts receive isolated balance windows", async (t) => 
   const options = { providers: { billing: { baseURL: "https://billing.example/v1", models: ["test"], key: [
     { key: "account-a", balance_key: "account-a" }, { key: "account-b", balance_key: "account-b" },
   ] } } };
-  const hooks = [await plugin(client, options), await Provider02(client, options)];
-  assert.deepEqual(hooks.map(({ auth }) => auth.provider), ["billing", "billing-key-2"]);
-  assert.deepEqual(await hooks[0].auth.usage(), windowFor(8));
-  assert.deepEqual(await hooks[1].auth.usage(), windowFor(15));
+  const hooks = await plugin(client, options);
+  assert.equal(hooks.auth.provider, "billing");
+  assert.deepEqual(await hooks.auth.usage(authFor("account-a")), windowFor(8));
+  assert.deepEqual(await hooks.auth.usage(authFor("account-b")), windowFor(15));
 });
 
 test("balance modes accept legacy booleans and omit usage when disabled", async (t) => {
@@ -155,14 +155,13 @@ test("NewAPI isolates API key alias account identities and preserves JSON string
     assert.equal(url.pathname, "/api/user/self");
     return Response.json({ data: { quota: init.headers.get("new-api-user") === "42" ? 500000 : 1000000 } });
   });
-  const { Provider02 } = await import("../autocompact.provider.js");
   const { key: _key, ...config } = base;
   const apiKey = [{ key: "model-a", cred: "checkin-a", balance_key: JSON.stringify({ key: "shared-token", user_id: 42 }) },
     { key: "model-b", cred: "checkin-b", balance_key: JSON.stringify({ key: "shared-token", user_id: "073" }) }];
   const options = { providers: { billing: { ...config, balance: "newapi", apiKey } } };
-  const first = await plugin(client, options), second = await Provider02(client, options);
-  assert.deepEqual(await first.auth.usage(), windowFor(1));
-  assert.deepEqual(await second.auth.usage(), windowFor(2));
+  const first = await plugin(client, options);
+  assert.deepEqual(await first.auth.usage(authFor("model-a")), windowFor(1));
+  assert.deepEqual(await first.auth.usage(authFor("model-b")), windowFor(2));
   assert.deepEqual(calls, [["shared-token", "42"], ["shared-token", "73"]]);
   const accounts = providerAccounts(options.providers.billing, base.id);
   assert.deepEqual(accounts.map(({ config: account }) => account.accountBalanceKey), apiKey.map(({ balance_key }) => balance_key));
@@ -257,16 +256,15 @@ test("NewAPI pool account balance strings override binding identities in native 
     calls.push([init.headers.get("authorization"), init.headers.get("new-api-user")]);
     return Response.json({ data: { quota: 500000 } });
   });
-  const { Provider02 } = await import("../autocompact.provider.js");
   const options = { providers: { billing: { ...base, balance: "newapi", key: [
     { id: "pool-a", balance_key: JSON.stringify({ key: "shared-token", user_id: 42 }), keys: [
       { key: "model-a", cred: "checkin-a", balance_key: JSON.stringify({ key: "ignored-token", user_id: 99 }) }, "model-b",
     ] },
     { id: "pool-b", balance_key: JSON.stringify({ key: "shared-token", user_id: 73 }), keys: ["model-c"] },
   ] } } };
-  const first = await plugin(client, options), second = await Provider02(client, options);
-  assert.deepEqual(await first.auth.usage(), windowFor(1));
-  assert.deepEqual(await second.auth.usage(), windowFor(1));
+  const first = await plugin(client, options);
+  assert.deepEqual(await first.auth.usage(authFor("model-a")), windowFor(1));
+  assert.deepEqual(await first.auth.usage(authFor("model-c")), windowFor(1));
   assert.deepEqual(calls, [["shared-token", "42"], ["shared-token", "73"]]);
 });
 

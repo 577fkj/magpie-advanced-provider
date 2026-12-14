@@ -19,13 +19,14 @@ function options() {
   } } };
 }
 
-test("accounts without cred or balance_key omit their respective hooks", async () => {
+test("accounts without cred or balance_key stay idle while the provider keeps the hooks", async () => {
   const first = await plugin(client, options());
-  const second = await Provider02(client, options());
+  assert.deepEqual(await Provider02(client, options()), {});
   assert.equal(typeof first.auth.checkin, "function");
   assert.equal(typeof first.auth.usage, "function");
-  assert.equal(second.auth.checkin, undefined);
-  assert.equal(second.auth.usage, undefined);
+  const bare = async () => ({ type: "api", key: "without-credentials" });
+  assert.deepEqual(await first.auth.checkin(bare), { outcome: "ineligible", message: "此账号未配置签到凭据" });
+  assert.deepEqual(await first.auth.usage(bare), { windows: [] });
 });
 
 test("a preset with an unconfigured account credential is valid but inactive", async () => {

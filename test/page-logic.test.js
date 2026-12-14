@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { configurations, providerSlot } from "../lib/provider-plugin.js";
+import { providerAccounts } from "../lib/provider-config.js";
 import { runInNewContext } from "node:vm";
 import "../page/logic.js";
 
@@ -486,7 +487,7 @@ test("签到 UI 使用每个 API key 绑定的 cred，不提供独立签到凭�
   const page = await loadPage(wrap({ ...base, key: { key: "api-key", cred: "account-refresh" }, checkin: { type: "preset", preset: "xingchi" } }));
   assert.equal(page.byLabel("签到凭据（credential）"), undefined);
   assert.match(page.roots.main.textContent, /每个 API key 配置的 cred 字段读取/);
-  assert.match(page.roots.main.textContent, /每个 API key 账号会分别注册并执行签到/);
+  assert.match(page.roots.main.textContent, /同一供应商有账号填写 cred 时注册签到/);
   assert.equal(page.byLabel("账号 1 API key").value, "api-key");
   assert.equal(page.byLabel("账号 1 cred").value, "account-refresh");
   assert.match(page.roots.main.textContent, /Xingchi/);
@@ -846,7 +847,7 @@ test("嵌套 balance_key 字符串覆盖不会合并其他令牌的用户 ID", (
     templates: { t: { key: { balance_key: JSON.stringify({ key: "template", user_id: "7" }) } } },
   });
   assert.equal(L.mergedFor(options, options.providers.main).key.balance_key, JSON.stringify({ key: "own" }));
-  assert.equal(configurations(options)[0].accountBalanceKey, JSON.stringify({ key: "own" }));
+  assert.equal(providerAccounts(configurations(options)[0], "main")[0].config.accountBalanceKey, JSON.stringify({ key: "own" }));
   assert.equal(L.mergedFor(options, { templates: ["t"] }).key.balance_key, JSON.stringify({ key: "template", user_id: "7" }));
 });
 

@@ -669,7 +669,7 @@
         h("p", { class: "hint" }, "选择 .js / .mjs 文件会替换 source 并切换为模块代码；仅在浏览器读取，保存配置后由宿主执行。"),
         legacy ? h("p", { class: "hint warn" }, "当前配置仍引用旧本地模块，未修改时继续兼容。页面不再编辑文件路径，请上传文件替换，或切换到代码方式。") : null) : null,
       custom ? h("p", { class: "hint warn" }, "仅运行你信任的代码：签到在 Magpie 宿主执行，不是沙箱，可访问凭据及宿主资源。配置页只做语法高亮，不导入或执行代码。") : null,
-      active ? h("p", { class: "hint" }, "签到凭据从每个 API key 配置的 cred 字段读取；每个 API key 账号会分别注册并执行签到。预设需要填写对应账号的网页 refresh token、Cookie 或登录凭据。") : null,
+      active ? h("p", { class: "hint" }, "签到凭据从每个 API key 配置的 cred 字段读取；同一供应商有账号填写 cred 时注册签到，未填写的账号不发起请求。预设需要填写对应账号的网页 refresh token、Cookie 或登录凭据。") : null,
       active && !preset ? field(ctx, { path: ["checkin", "refreshToken"], label: "刷新令牌（refreshToken）", wide: true,
         hint: "可选；脚本通过 ctx.refreshToken 读取（未配置时为空字符串），自定义签到不会自动刷新令牌。清空输入会显式覆盖继承，重置恢复继承。" },
         h("input", { type: "password", "aria-label": "刷新令牌（refreshToken）", autocomplete: "off", spellcheck: "false", value: effective.refreshToken ?? "",
@@ -730,9 +730,9 @@
         { type: "balance", path: ["balance"], label: "余额显示", def: "openai", hint: "选择余额查询接口样式；默认使用 OpenAI style。仅用于显示，不影响路由或推理。" },
       ] },
       { title: "供应商签到", desc: "选择签到方式，账号卡片里的 cred 随所选预设切换。", fields: [
-        { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "签到策略可全局或按模板继承；签到凭据需通过每个 API key 对象的 cred 单独绑定，每个账号独立注册。" },
+        { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "签到策略可全局或按模板继承；签到凭据需通过每个 API key 对象的 cred 单独绑定，有凭据的账号参与签到。" },
       ] },
-      { title: "账号与密钥", desc: "每项注册为独立 Magpie 账号。", fields: [
+      { title: "账号与密钥", desc: "同一供应商下的每个 API key / 池注册为独立 Magpie auth 账号。", fields: [
         { type: "keyConfig", path: ["key"], label: "API key / 账号池", wide: true, hint: "可填写账号 ID、显示名称、cred（签到凭据）和 balance_key（余额令牌）；账号池可添加多把密钥并分别绑定凭据。cred 与 balance_key 的填写方式随上方签到预设和余额方式自动切换。" },
       ] },
       { title: "模型", desc: "自动获取、ID 列表或手动声明。", fields: [{ type: "models", path: ["models"], label: "模型列表", wide: true, noReset: false }] },
@@ -767,7 +767,7 @@
       { title: "诊断与存储", desc: "诊断日志与对话状态目录。", collapsed: true, fields: [
         B(["diagnostics"], "诊断日志", "记录结构与压缩结果到 diagnostics.jsonl，不含正文和凭据。", { def: false }),
         { type: "int", path: ["diagnosticsRetentionHours"], label: "诊断日志保留时长（小时）", min: 1, max: 8760, def: 24, hint: "写入日志时自动清理过期记录，默认保留 24 小时。" },
-        { type: "text", path: ["stateDir"], label: "状态目录", wide: true, hint: "存放对话状态，每个供应商需使用独立目录；留空使用默认位置。" },
+        { type: "text", path: ["stateDir"], label: "状态目录", wide: true, hint: "存放对话状态，每个供应商需使用独立目录；同一供应商的后续账号自动使用子目录。留空使用默认位置。" },
       ] },
     ];
   }

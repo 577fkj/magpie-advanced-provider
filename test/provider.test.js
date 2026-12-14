@@ -21,11 +21,12 @@ before(() => {
   };
 });
 
- test("API key entries expand to independent accounts and keep each pool together", () => {
+ test("API key entries expand to auth accounts under one provider and keep each pool together", () => {
   const accounts = providerAccounts({ id: "p", key: ["single-key", { key: "bound-key", cred: "credentials" },
     { id: "keypool1", name: "KeyPool 1", keys: ["pool-a", { key: "pool-b", cred: "pool-credentials" }] }] }, "p");
-  assert.deepEqual(accounts.map(({ id, config }) => [id, config.name, config.key]), [
-    ["p", "p (key-1)", "single-key"], ["p-key-2", "p (key-2)", "bound-key"], ["p-keypool1", "KeyPool 1", ["pool-a", "pool-b"]],
+  assert.deepEqual(accounts.map(({ authKey, config }) => [authKey, config.id, config.name, config.key]), [
+    ["p", "p", "p (key-1)", "single-key"], ["p#key-2", "p", "p (key-2)", "bound-key"],
+    ["p#keypool1", "p", "KeyPool 1", ["pool-a", "pool-b"]],
   ]);
   assert.deepEqual(accounts[1].config.credentialBindings, [{ key: "bound-key", cred: "credentials" }]);
   assert.deepEqual(accounts[2].config.credentialBindings, [{ key: "pool-a" }, { key: "pool-b", cred: "pool-credentials" }]);
@@ -89,10 +90,10 @@ test("configured providers expose no login methods and ignore old account form m
   const cfg = {}; await hooks.config(cfg);
   assert.equal(cfg.provider.configured.name, "configured");
   assert.equal(cfg.provider.configured.models["model-a"].tool_call, true);
-  const loader = await hooks.auth.loader(() => { throw new Error("Stored login must not be consulted"); });
+  const loader = await hooks.auth.loader(async () => ({ type: "api", key: "configured-key" }));
   assert.equal(loader.baseURL, "https://a.example/v1");
   const models = await hooks.provider.models({ models: cfg.provider.configured.models }, { auth: {
-    key: "stale-key", metadata: { autocompact: { baseURL: "https://stale.example/v1", models: ["stale-model"] } },
+    key: "configured-key", metadata: { autocompact: { baseURL: "https://stale.example/v1", models: ["stale-model"] } },
   } });
   assert.deepEqual(Object.keys(models), ["model-a"]);
   assert.equal((await loader.fetch("https://stale.example/v1/responses")).status, 400);
@@ -338,20 +339,21 @@ test("multiple explicit providers register independent native hooks and configur
   assert.equal((await b.auth.loader(async () => null)).baseURL, "https://second.example/v1");
 });
 
-test("each API key entry registers as a separate Magpie account", async () => {
+test("each API key entry registers as one auth account of the same Magpie provider", async () => {
   const { Provider02, Provider03 } = await import("../autocompact.provider.js");
   const saved = [], input = { client: { auth: { set: async (value) => saved.push(value) } } };
   const options = { providers: { main: { baseURL: inputs.baseURL, models: ["test"], key: ["first-key", { key: "second-key", cred: "second-credential" },
     { id: "pool1", name: "Pool One", keys: ["pool-a", { key: "pool-b", cred: "pool-credential" }] }] } } };
-  const hooks = await Promise.all([plugin.server(input, options), Provider02(input, options), Provider03(input, options)]);
-  assert.deepEqual(hooks.map(({ auth }) => auth.provider), ["main", "main-key-2", "main-pool1"]);
-  const cfg = {};
-  for (const hook of hooks) await hook.config(cfg);
-  assert.deepEqual(saved.map(({ path, body }) => [path.id, body.key]), [
-    ["main", "first-key"], ["main-key-2", "second-key"], ["main-pool1", "pool-a"],
+  const hooks = await plugin.server(input, options);
+  assert.equal(hooks.auth.provider, "main");
+  assert.deepEqual(await Provider02(input, options), {});
+  assert.deepEqual(await Provider03(input, options), {});
+  const cfg = {}; await hooks.config(cfg);
+  assert.deepEqual(saved.map(({ path, body }) => [path.id, body.key, body.accountId]), [
+    ["main", "first-key", "main (key-1)"], ["main#key-2", "second-key", "main (key-2)"], ["main#pool1", "pool-a", "Pool One"],
   ]);
-  assert.deepEqual(Object.keys(cfg.provider), ["main", "main-key-2", "main-pool1"]);
-  assert.equal(cfg.provider["main-pool1"].name, "Pool One");
+  assert.deepEqual(Object.keys(cfg.provider), ["main"]);
+  assert.equal(cfg.provider.main.name, "main");
 });
 
 test("invalid multi-provider configuration is rejected before credential writes", async () => {
@@ -407,7 +409,6 @@ test("omitted models are discovered at startup and refreshed when Magpie request
 
 
 test("each key account discovers its own models and manual models filter by key ID", async (t) => {
-  const { Provider02 } = await import("../autocompact.provider.js");
   const original = globalThis.fetch, requests = [];
   t.after(() => { globalThis.fetch = original; });
   globalThis.fetch = async (url, init) => {
@@ -420,26 +421,24 @@ test("each key account discovers its own models and manual models filter by key 
   const options = { providers: { service: { baseURL: inputs.baseURL, key: [
     { id: "alpha", name: "Alpha", key: "alpha-key" }, { id: "beta", name: "Beta", key: "beta-key" },
   ] } } };
-  const hooks = [await plugin(client, options), await Provider02(client, options)];
-  const configs = [{}, {}];
-  await hooks[0].config(configs[0]); await hooks[1].config(configs[1]);
-  assert.deepEqual(Object.keys(configs[0].provider.service.models), ["model-a"]);
-  assert.deepEqual(Object.keys(configs[1].provider["service-beta"].models), ["model-b"]);
+  const hooks = await plugin(client, options);
+  const cfg = {}; await hooks.config(cfg);
+  assert.deepEqual(Object.keys(cfg.provider.service.models), ["model-a"]);
+  const beta = await hooks.provider.models({ models: cfg.provider.service.models }, { auth: { key: "beta-key" } });
+  assert.deepEqual(Object.keys(beta), ["model-b"]);
   assert.deepEqual(requests.map(([, key]) => key), ["Bearer alpha-key", "Bearer beta-key"]);
 
   const manual = { providers: { service: { baseURL: inputs.baseURL, key: [
     { id: "alpha", key: "alpha-key" }, { id: "beta", key: "beta-key" },
   ], models: { shared: {}, onlyAlpha: { keys: ["alpha"] }, onlyBeta: { keys: "beta" } } } } };
-  const manualHooks = [await plugin(client, manual), await Provider02(client, manual)];
-  for (const [index, hook] of manualHooks.entries()) {
-    const cfg = {}; await hook.config(cfg);
-    const accountId = index ? "service-beta" : "service";
-    assert.deepEqual(Object.keys(cfg.provider[accountId].models), index ? ["shared", "onlyBeta"] : ["shared", "onlyAlpha"]);
-    assert.deepEqual(Object.keys(await hook.provider.models({ models: cfg.provider[accountId].models })), index ? ["shared", "onlyBeta"] : ["shared", "onlyAlpha"]);
-  }
+  const manualHooks = await plugin(client, manual);
+  const manualCfg = {}; await manualHooks.config(manualCfg);
+  assert.deepEqual(Object.keys(manualCfg.provider.service.models), ["shared", "onlyAlpha", "onlyBeta"]);
+  assert.deepEqual(Object.keys(await manualHooks.provider.models({ models: manualCfg.provider.service.models }, { auth: { key: "alpha-key" } })), ["shared", "onlyAlpha"]);
+  assert.deepEqual(Object.keys(await manualHooks.provider.models({ models: manualCfg.provider.service.models }, { auth: { key: "beta-key" } })), ["shared", "onlyBeta"]);
 });
 
-test("model discovery retries failures with configured credentials and ignores stored account keys", async (t) => {
+test("model discovery retries with configured credentials and treats an unknown stored key as no account", async (t) => {
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
   let calls = 0;
@@ -454,8 +453,10 @@ test("model discovery retries failures with configured credentials and ignores s
   const cfg = {}; await assert.rejects(hooks.config(cfg), /HTTP 503/);
   assert.equal(calls, 1);
   assert.deepEqual(cfg.provider.autocompact.models, {});
-  const args = { auth: { type: "api", key: "stale-login-key" } };
+  const args = { auth: { type: "api", key: "configured-key" } };
   assert.equal((await hooks.provider.models({ models: {} }, args)).available.api.id, "available");
+  assert.equal(calls, 2);
+  assert.deepEqual(await hooks.provider.models({ models: {} }, { auth: { type: "api", key: "stale-login-key" } }), {});
   assert.equal(calls, 2);
 });
 

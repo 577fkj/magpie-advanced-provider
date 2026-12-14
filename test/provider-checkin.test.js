@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import plugin, { Provider02 } from "../autocompact.provider.js";
-import { providerSettings } from "../lib/provider-config.js";
+import { providerAccounts, providerSettings } from "../lib/provider-config.js";
 import { createProviderCheckin } from "../lib/provider-checkin.js";
 import { configurations } from "../lib/provider-plugin.js";
 
@@ -80,21 +80,22 @@ test("legacy check-in credentials migrate to matching API key accounts", async (
     { id: "second", key: "key-two" },
   ], checkin: { ...code('return { outcome: "done", credit: ctx.credential === "legacy-one" ? 1 : 2 };'),
     credentials: ["legacy-one", "legacy-two"] } } } };
-  const accounts = configurations(options);
-  assert.deepEqual(accounts.map(({ cred, checkin }) => [cred, Object.hasOwn(checkin, "credential"), Object.hasOwn(checkin, "credentials")]), [
+  const [configured] = configurations(options);
+  const accounts = providerAccounts(configured, configured.id);
+  assert.deepEqual(accounts.map(({ config }) => [config.cred, Object.hasOwn(configured.checkin, "credential"), Object.hasOwn(configured.checkin, "credentials")]), [
     ["legacy-one", false, false], ["legacy-two", false, false],
   ]);
-  const first = await plugin(client, options), second = await Provider02(client, options);
-  assert.deepEqual(await first.auth.checkin(), { outcome: "done", credit: 1 });
-  assert.deepEqual(await second.auth.checkin(), { outcome: "done", credit: 2 });
+  const hooks = await plugin(client, options);
+  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "key-one" })), { outcome: "done", credit: 1 });
+  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "key-two" })), { outcome: "done", credit: 2 });
   assert.deepEqual(options.providers.checkin.checkin.credentials, ["legacy-one", "legacy-two"], "migration does not mutate caller config");
   const shared = configurations({ providers: { checkin: { ...base, key: ["key-a", "key-b"],
     checkin: { ...code("return { outcome: \\\"done\\\" };"), credential: "legacy-shared" } } } });
-  assert.deepEqual(shared.map(({ cred }) => cred), ["legacy-shared", "legacy-shared"]);
+  assert.deepEqual(providerAccounts(shared[0], shared[0].id).map(({ config }) => config.cred), ["legacy-shared", "legacy-shared"]);
   const precedence = configurations({ providers: { checkin: { ...base, key: [
     { key: "key-one", cred: "new-cred" }, { key: "key-two" },
   ], checkin: { type: "code", source: "return { outcome: \\\"done\\\" };", credentials: ["old-one", "old-two"] } } } });
-  assert.deepEqual(precedence.map(({ cred }) => cred), ["new-cred", "old-two"]);
+  assert.deepEqual(providerAccounts(precedence[0], precedence[0].id).map(({ config }) => config.cred), ["new-cred", "old-two"]);
   assert.throws(() => configurations({ providers: { checkin: { ...base,
     checkin: { ...code("return { outcome: \\\"done\\\" };"), credentials: ["one", "two"] } } } }), /数量必须为 1 或与 API key/);
 });
@@ -103,9 +104,9 @@ test("legacy check-in credentials migrate to matching API key accounts", async (
     { id: "first", key: "key-one", cred: "cred-one" },
     { id: "second", key: "key-two", cred: "cred-two" },
   ], checkin: code('return { outcome: "done", credit: ctx.credential === "cred-one" ? 1 : 2, message: ctx.id };') } } };
-  const first = await plugin(client, options), second = await Provider02(client, options);
-  assert.deepEqual(await first.auth.checkin(), { outcome: "done", credit: 1, message: "checkin" });
-  assert.deepEqual(await second.auth.checkin(), { outcome: "done", credit: 2, message: "checkin-second" });
+  const hooks = await plugin(client, options);
+  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "key-one" })), { outcome: "done", credit: 1, message: "checkin" });
+  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "key-two" })), { outcome: "done", credit: 2, message: "checkin" });
 });
 
 test("credential reaches custom code independently and is redacted including Bearer form", async () => {
@@ -150,7 +151,7 @@ test("inline code awaits fetch with configured credentials, never host saved aut
     `) } } });
   assert.equal(requests, 0);
   const provider = { name: "Host provider" };
-  assert.deepEqual(await hooks.auth.checkin(() => { throw new Error("Do not read saved account"); }, provider),
+  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "configured-key" }), provider),
     { outcome: "claimed", credit: 2.5, streak: 3, message: "OK" });
   assert.equal(provider.name, "Host provider");
   assert.equal(requests, 1, "no automatic per-key replay or backup attempts");
@@ -212,7 +213,7 @@ test("uploaded ES modules execute lazily with builtin and absolute imports and r
   assert.equal(globalThis.__checkinUploadLoads, 0);
   assert.equal(requests, 0);
   const provider = { name: "Host provider" };
-  for (const streak of [1, 2]) assert.deepEqual(await hooks.auth.checkin(() => { throw new Error("Do not read saved auth"); }, provider),
+  for (const streak of [1, 2]) assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "configured-key" }), provider),
     { outcome: "claimed", credit: 2.5, streak, message: "签到成功:checkin:[REDACTED]:[REDACTED]:[REDACTED]" });
   assert.equal(provider.name, "Host provider");
   assert.equal(globalThis.__checkinUploadLoads, 1);
