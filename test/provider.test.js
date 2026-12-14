@@ -44,6 +44,27 @@ test("global and ordered templates merge before provider overrides", () => {
   assert.throws(() => configurations({ templates: {}, providers: { test: { templates: ["missing"] } } }), /引用/);
 });
 
+test("Agent headers pass through and configured headers override in global-template-provider order", async (t) => {
+  const requests = [], original = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), headers: init.headers });
+    return Response.json({ data: [] });
+  };
+  t.after(() => { globalThis.fetch = original; });
+  const hooks = await plugin.server(client, { global: { headers: { "x-layer": "global", "x-global": "global" } },
+    templates: { base: { headers: { "x-layer": "template", "x-template": "template" } } },
+    providers: { test: { templates: ["base"], baseURL: inputs.baseURL, key: "configured-key", models: ["test"],
+      headers: { "x-layer": "provider", "x-provider": "provider" } } } });
+  const loader = await hooks.auth.loader();
+  const response = await loader.fetch("https://a.example/v1/models", { headers: { "x-agent": "agent", "x-layer": "agent" } });
+  assert.equal(response.status, 200);
+  assert.equal(requests[0].headers.get("x-agent"), "agent");
+  assert.equal(requests[0].headers.get("x-global"), "global");
+  assert.equal(requests[0].headers.get("x-template"), "template");
+  assert.equal(requests[0].headers.get("x-provider"), "provider");
+  assert.equal(requests[0].headers.get("x-layer"), "provider");
+});
+
 test("unconfigured installation registers no providers or login entry", async () => {
   for (const options of [undefined, {}, { providers: {} }]) {
     assert.deepEqual(await plugin.server({}, options), {});

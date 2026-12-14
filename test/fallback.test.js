@@ -408,14 +408,17 @@ test("native compaction, standalone compact and subsequent inference use the ses
 });
 
 test("external summaries do not borrow or overwrite the source session affinity", async (t) => {
-  const foreign = { ...config, baseURL: "https://summary.example/v1", protocol: "chat" };
+  const foreign = { ...config, baseURL: "https://summary.example/v1", protocol: "chat", headers: { "x-agent-override": "target" } };
   const f = await affinityFixture(t, { maxMessages: 2, responses: { enabled: false }, enablePack: false, summary: { provider: "target" } }, config, foreign);
   f.allowed.set("A", "key-two"); await f.turn({ session_id: "A", metadata: { label: "A" } });
   f.intercept((call) => call.url.includes("summary.example") ? Response.json({ choices: [{ finish_reason: "stop", message: { content: "summary" } }] }) : undefined);
   f.calls.length = 0;
-  await f.turn({ session_id: "A", input: [{ role: "user", content: "one" }, { role: "assistant", content: "two" }, { role: "user", content: "three" }] });
+  await f.turn({ session_id: "A", input: [{ role: "user", content: "one" }, { role: "assistant", content: "two" }, { role: "user", content: "three" }] },
+    { "x-agent-forwarded": "agent-value", "x-agent-override": "agent-value" });
   assert.equal(f.calls[0].pair, "s:key-one", "foreign summary starts at its own queue");
   assert.equal(f.calls.at(-1).pair.split(":")[1], "key-two");
+  assert.equal(f.calls[0].headers.get("x-agent-forwarded"), "agent-value");
+  assert.equal(f.calls[0].headers.get("x-agent-override"), "target", "target configuration overrides the Agent header");
   assert.equal(f.calls[0].headers.get("session-id"), null, "foreign summary never inherits source session headers");
   assert.ok(f.calls.at(-1).headers.get("session-id"));
 });
